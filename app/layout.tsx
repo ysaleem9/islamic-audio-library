@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import "./globals.css";
 import { AudioPlayerProvider } from "@/components/AudioPlayerContext";
 import { AudioPlayerBar } from "@/components/AudioPlayerBar";
+import { AnalyticsTracker } from "@/components/AnalyticsTracker";
 
 export const metadata: Metadata = {
   metadataBase: new URL("https://www.fatimahijazi.com"),
@@ -147,6 +148,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       </head>
       <body className="min-h-screen flex flex-col">
         <AudioPlayerProvider>
+          <AnalyticsTracker />
           <div className="flex-1 flex flex-col">{children}</div>
           <AudioPlayerBar />
         </AudioPlayerProvider>

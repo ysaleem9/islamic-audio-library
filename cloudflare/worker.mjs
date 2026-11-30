@@ -1168,6 +1168,298 @@ async function handleApi(request, env, url) {
     return jsonResponse({ ok: true });
   }
 
+const ARABIC_COUNTRY_NAMES = {
+  QA: "قطر",
+  JO: "الأردن",
+  SA: "السعودية",
+  PS: "فلسطين",
+  EG: "مصر",
+  AE: "الإمارات",
+  KW: "الكويت",
+  BH: "البحرين",
+  OM: "عُمان",
+  SY: "سوريا",
+  LB: "لبنان",
+  IQ: "العراق",
+  YE: "اليمن",
+  MA: "المغرب",
+  DZ: "الجزائر",
+  TN: "تونس",
+  LY: "ليبيا",
+  SD: "السودان",
+  TR: "تركيا",
+  US: "الولايات المتحدة",
+  GB: "بريطانيا",
+  DE: "ألمانيا",
+  FR: "فرنسا",
+  CA: "كندا",
+  AU: "أستراليا",
+  NL: "هولندا",
+  SE: "السويد",
+  MY: "ماليزيا",
+  ID: "إندونيسيا",
+  UNKNOWN: "غير محددة",
+};
+
+let d1VisitsTableEnsured = false;
+async function ensureD1SiteVisitsTable(env) {
+  if (d1VisitsTableEnsured) return;
+  await env.DB.prepare(
+    `CREATE TABLE IF NOT EXISTS site_visits (
+      id TEXT PRIMARY KEY,
+      visitor_id TEXT NOT NULL,
+      path TEXT NOT NULL,
+      country TEXT NOT NULL DEFAULT 'UNKNOWN',
+      source TEXT NOT NULL DEFAULT 'دخول مباشر',
+      device TEXT NOT NULL DEFAULT 'desktop',
+      visited_at TEXT NOT NULL
+    )`
+  ).run();
+  await env.DB.prepare(
+    "CREATE INDEX IF NOT EXISTS idx_site_visits_at ON site_visits (visited_at)"
+  ).run();
+  d1VisitsTableEnsured = true;
+}
+
+function isBotUserAgent(ua) {
+  return /bot|crawler|spider|slurp|mediapartners|facebookexternalhit|whatsapp|telegrambot|curl|wget|python|headless|lighthouse/i.test(
+    String(ua || "")
+  );
+}
+
+function classifyReferrerSource(referrer) {
+  const raw = String(referrer || "").trim();
+  if (!raw) return "دخول مباشر";
+  try {
+    const u = new URL(raw);
+    const host = u.hostname.toLowerCase();
+    if (host.includes("fatimahijazi.com") || host === "localhost" || host === "127.0.0.1") {
+      return "دخول مباشر";
+    }
+    if (host.includes("google.")) return "بحث جوجل";
+    if (host.includes("t.me") || host.includes("telegram.")) return "تيليجرام";
+    if (host.includes("whatsapp.") || host.includes("wa.me")) return "واتساب";
+    if (host.includes("youtube.") || host.includes("youtu.be")) return "يوتيوب";
+    if (host.includes("facebook.") || host.includes("fb.com") || host.includes("m.facebook")) {
+      return "فيسبوك";
+    }
+    if (host.includes("instagram.")) return "إنستغرام";
+    if (host.includes("twitter.") || host.includes("x.com") || host === "t.co") return "منصة X";
+    if (host.includes("bing.")) return "بحث Bing";
+    return host.replace(/^www\./, "");
+  } catch {
+    return "دخول مباشر";
+  }
+}
+
+  if (path === "/api/analytics/visit" && method === "POST") {
+    try {
+      const ua = request.headers.get("User-Agent") || "";
+      if (isBotUserAgent(ua)) {
+        return jsonResponse({ ok: true, skipped: "bot" });
+      }
+      const body = await request.json();
+      const visitorId = String(body.visitorId || "").trim().slice(0, 64);
+      const visitPath = String(body.path || "/").trim().slice(0, 200);
+      if (!visitorId || visitPath.startsWith("/admin")) {
+        return jsonResponse({ ok: true, skipped: true });
+      }
+      const device = body.device === "mobile" ? "mobile" : "desktop";
+      const source = classifyReferrerSource(body.referrer || "");
+      const country = String(
+        (request.cf && request.cf.country) || request.headers.get("CF-IPCountry") || "UNKNOWN"
+      )
+        .trim()
+        .toUpperCase()
+        .slice(0, 10);
+
+      await ensureD1SiteVisitsTable(env);
+      const id = `vis-${crypto.randomBytes(6).toString("hex")}`;
+      const visitedAt = new Date().toISOString();
+      await env.DB.prepare(
+        `INSERT INTO site_visits (id, visitor_id, path, country, source, device, visited_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)`
+      )
+        .bind(id, visitorId, visitPath, country, source, device, visitedAt)
+        .run();
+      return jsonResponse({ ok: true });
+    } catch {
+      return jsonResponse({ ok: false }, 400);
+    }
+  }
+
+  if (path === "/api/analytics/summary" && method === "GET") {
+    const session = await getAdminSession(request, env);
+    if (!session) return jsonResponse({ error: "غير مصرح" }, 401);
+
+    await ensureD1SiteVisitsTable(env);
+    const now = Date.now();
+    const thirtyDaysAgoIso = new Date(now - 30 * 24 * 60 * 60 * 1000).toISOString();
+    const fiveMinAgo = now - 5 * 60 * 1000;
+    const todayStr = new Date(now).toISOString().slice(0, 10);
+    const sevenDaysAgo = now - 7 * 24 * 60 * 60 * 1000;
+
+    const [recentRes, allTimeRow, data] = await Promise.all([
+      env.DB.prepare(
+        "SELECT visitor_id, path, country, source, device, visited_at FROM site_visits WHERE visited_at >= ?1 ORDER BY visited_at ASC"
+      )
+        .bind(thirtyDaysAgoIso)
+        .all(),
+      env.DB.prepare(
+        "SELECT COUNT(*) as total_views, COUNT(DISTINCT visitor_id) as total_visitors FROM site_visits"
+      ).first(),
+      getAllData(env),
+    ]);
+
+    const rows = recentRes.results || [];
+    const activeSet = new Set();
+    const todaySet = new Set();
+    const last7Set = new Set();
+    const last30Set = new Set();
+    let todayViews = 0;
+    let last7DaysViews = 0;
+    let last30DaysViews = 0;
+
+    const dailyMap = new Map();
+    for (let i = 13; i >= 0; i--) {
+      const d = new Date(now - i * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+      dailyMap.set(d, { visitors: new Set(), views: 0 });
+    }
+
+    const sourceCounts = new Map();
+    const countryCounts = new Map();
+    const pageMap = new Map();
+    let mobileCount = 0;
+    let desktopCount = 0;
+
+    for (const r of rows) {
+      const visitedAt = String(r.visited_at || "");
+      const ts = new Date(visitedAt).getTime();
+      if (Number.isNaN(ts)) continue;
+      const vid = String(r.visitor_id || "");
+      const dayStr = visitedAt.slice(0, 10);
+
+      last30DaysViews += 1;
+      last30Set.add(vid);
+      if (ts >= fiveMinAgo) activeSet.add(vid);
+      if (dayStr === todayStr) {
+        todayViews += 1;
+        todaySet.add(vid);
+      }
+      if (ts >= sevenDaysAgo) {
+        last7DaysViews += 1;
+        last7Set.add(vid);
+      }
+
+      const src = String(r.source || "دخول مباشر");
+      sourceCounts.set(src, (sourceCounts.get(src) || 0) + 1);
+
+      const country = String(r.country || "UNKNOWN").toUpperCase();
+      countryCounts.set(country, (countryCounts.get(country) || 0) + 1);
+
+      if (r.device === "mobile") mobileCount += 1;
+      else desktopCount += 1;
+
+      const p = String(r.path || "/");
+      const pg = pageMap.get(p) || { views: 0, visitors: new Set() };
+      pg.views += 1;
+      pg.visitors.add(vid);
+      pageMap.set(p, pg);
+
+      const dailyBucket = dailyMap.get(dayStr);
+      if (dailyBucket) {
+        dailyBucket.views += 1;
+        dailyBucket.visitors.add(vid);
+      }
+    }
+
+    const total30 = Math.max(1, last30DaysViews);
+    const sources = Array.from(sourceCounts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 6)
+      .map(([name, count]) => ({ name, count, pct: Math.round((count / total30) * 100) }));
+
+    const countries = Array.from(countryCounts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 8)
+      .map(([code, count]) => ({
+        code,
+        name: ARABIC_COUNTRY_NAMES[code] || code,
+        count,
+        pct: Math.round((count / total30) * 100),
+      }));
+
+    const seriesById = new Map(data.series.map((s) => [s.id, s.title]));
+    const lessonById = new Map(data.lessons.map((l) => [l.id, l.title]));
+    const labelForPath = (p) => {
+      if (p === "/") return "الصفحة الرئيسية";
+      if (p.startsWith("/series/")) {
+        const id = decodeURIComponent(p.slice("/series/".length));
+        return seriesById.get(id) ? `سلسلة: ${seriesById.get(id)}` : p;
+      }
+      if (p.startsWith("/lessons/")) {
+        const id = decodeURIComponent(p.slice("/lessons/".length));
+        return lessonById.get(id) ? `درس: ${lessonById.get(id)}` : p;
+      }
+      return p;
+    };
+
+    const topPages = Array.from(pageMap.entries())
+      .sort((a, b) => b[1].views - a[1].views)
+      .slice(0, 8)
+      .map(([p, info]) => ({
+        path: p,
+        label: labelForPath(p),
+        views: info.views,
+        visitors: info.visitors.size,
+      }));
+
+    const totalPlays = data.lessons.reduce((sum, l) => sum + (l.playsCount || 0), 0);
+    const topLessons = [...data.lessons]
+      .filter((l) => (l.playsCount || 0) > 0)
+      .sort((a, b) => (b.playsCount || 0) - (a.playsCount || 0))
+      .slice(0, 8)
+      .map((l) => ({
+        id: l.id,
+        title: l.title,
+        category: l.category,
+        playsCount: l.playsCount || 0,
+      }));
+
+    const devTotal = Math.max(1, mobileCount + desktopCount);
+
+    return jsonResponse({
+      activeNow: activeSet.size,
+      todayVisitors: todaySet.size,
+      todayViews,
+      last7DaysVisitors: last7Set.size,
+      last7DaysViews,
+      last30DaysVisitors: last30Set.size,
+      last30DaysViews,
+      allTimeVisitors: Number(allTimeRow?.total_visitors || 0),
+      allTimeViews: Number(allTimeRow?.total_views || 0),
+      totalLessons: data.lessons.length,
+      totalSeries: data.series.length,
+      totalPlays,
+      dailyTrend: Array.from(dailyMap.entries()).map(([date, info]) => ({
+        date,
+        visitors: info.visitors.size,
+        views: info.views,
+      })),
+      sources,
+      countries,
+      devices: {
+        mobile: mobileCount,
+        desktop: desktopCount,
+        mobilePct: mobileCount + desktopCount > 0 ? Math.round((mobileCount / devTotal) * 100) : 0,
+        desktopPct: mobileCount + desktopCount > 0 ? Math.round((desktopCount / devTotal) * 100) : 0,
+      },
+      topPages,
+      topLessons,
+      generatedAt: new Date().toISOString(),
+    });
+  }
+
   if (path === "/api/contact" && method === "POST") {
     const body = await request.json();
     const category = String(body.category || "استفسار عام").trim();

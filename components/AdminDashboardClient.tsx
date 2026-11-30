@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   AlertTriangle,
+  BarChart3,
   Bell,
   BookOpen,
   Calendar,
@@ -65,6 +66,7 @@ import {
   getSeriesPathLabel,
 } from "@/lib/seriesTree";
 import { useAudioPlayer } from "./AudioPlayerContext";
+import { AdminAnalyticsPanel } from "./AdminAnalyticsPanel";
 
 interface AdminConfig {
   supabaseConfigured: boolean;
@@ -82,7 +84,7 @@ interface ArchiveResolvedTrack {
   selected: boolean;
 }
 
-type AdminTab = "lessons" | "series" | "notifications" | "settings" | "admins" | "guide";
+type AdminTab = "analytics" | "lessons" | "series" | "notifications" | "settings" | "admins" | "guide";
 
 export function AdminDashboardClient({
   initialData,
@@ -968,6 +970,15 @@ export function AdminDashboardClient({
           : `المشرفون والصلاحيات (${subAdmins.length + 1})`,
       icon: Users,
       visible: canPermission("manage_admins"),
+    },
+    {
+      id: "analytics" as AdminTab,
+      label: "الإحصائيات والزيارات",
+      icon: BarChart3,
+      visible:
+        currentAdmin.role === "owner" ||
+        canPermission("manage_admins") ||
+        canPermission("manage_settings"),
     },
     {
       id: "guide" as AdminTab,
@@ -2857,6 +2868,9 @@ export function AdminDashboardClient({
             </div>
           </div>
         )}
+
+        {/* TAB: ANALYTICS & VISITORS */}
+        {tab === "analytics" && <AdminAnalyticsPanel />}
       </div>
     </div>
   );
