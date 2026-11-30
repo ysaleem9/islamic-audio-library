@@ -42,6 +42,9 @@ export async function POST(request: Request) {
           durationSeconds: Number(item.durationSeconds || 0),
           publishedAt: item.publishedAt ? String(item.publishedAt) : undefined,
           isFeatured: Boolean(item.isFeatured),
+          addedById: session.id,
+          addedByName: session.displayName,
+          addedByEmail: session.username,
         });
         created.push(lesson);
       }
@@ -75,6 +78,9 @@ export async function POST(request: Request) {
       publishedAt: body.publishedAt ? String(body.publishedAt) : undefined,
       isFeatured: Boolean(body.isFeatured),
       mindMapImages: normalizeMindMapImages(body.mindMapImages),
+      addedById: session.id,
+      addedByName: session.displayName,
+      addedByEmail: session.username,
     });
 
     return NextResponse.json(created, { status: 201 });

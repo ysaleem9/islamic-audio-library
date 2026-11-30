@@ -220,6 +220,121 @@ export function AdminDashboardClient({
   const [adminIsActive, setAdminIsActive] = useState(true);
   const [savingAdmin, setSavingAdmin] = useState(false);
 
+  // Change own password state
+  const [showChangePassword, setShowChangePassword] = useState(false);
+  const [currentPasswordInput, setCurrentPasswordInput] = useState("");
+  const [newPasswordInput, setNewPasswordInput] = useState("");
+  const [confirmPasswordInput, setConfirmPasswordInput] = useState("");
+  const [changingPassword, setChangingPassword] = useState(false);
+
+  const subAdmins = useMemo(() => admins.filter((a) => a.role !== "owner"), [admins]);
+  const pendingAdmins = useMemo(
+    () => subAdmins.filter((a) => a.approvalStatus === "pending"),
+    [subAdmins]
+  );
+  const reviewedAdmins = useMemo(
+    () => subAdmins.filter((a) => a.approvalStatus !== "pending"),
+    [subAdmins]
+  );
+  const ownerAdminRecord = useMemo(
+    () => admins.find((a) => a.role === "owner") || (currentAdmin.role === "owner" ? currentAdmin : null),
+    [admins, currentAdmin]
+  );
+
+  // Per-pending-admin selected permissions before clicking "اعتماد المشرف"
+  const [pendingPermsMap, setPendingPermsMap] = useState<Record<string, AdminPermission[]>>({});
+  const [processingApprovalId, setProcessingApprovalId] = useState<string | null>(null);
+
+  const getPendingPerms = (adminId: string): AdminPermission[] =>
+    pendingPermsMap[adminId] ?? ["manage_lessons"];
+
+  const togglePendingPerm = (adminId: string, perm: AdminPermission) => {
+    setPendingPermsMap((prev) => {
+      const current = prev[adminId] ?? ["manage_lessons"];
+      const next = current.includes(perm)
+        ? current.filter((p) => p !== perm)
+        : [...current, perm];
+      return { ...prev, [adminId]: next };
+    });
+  };
+
+  const handleReviewPendingAdmin = async (
+    adm: AdminUser,
+    decision: "approved" | "rejected"
+  ) => {
+    const selectedPerms = decision === "approved" ? getPendingPerms(adm.id) : [];
+    if (decision === "approved" && selectedPerms.length === 0) {
+      showNotice("error", "يرجى تحديد صلاحية واحدة على الأقل قبل اعتماد المشرف");
+      return;
+    }
+    setProcessingApprovalId(adm.id);
+    try {
+      const res = await fetch(`/api/admins/${adm.id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          approvalStatus: decision,
+          isActive: decision === "approved",
+          permissions: selectedPerms,
+        }),
+      });
+      const json = (await res.json()) as { error?: string };
+      if (!res.ok) {
+        showNotice("error", json.error || "تعذر تحديث حالة الطلب");
+        return;
+      }
+      await refreshData();
+      showNotice(
+        "success",
+        decision === "approved"
+          ? `تم اعتماد المشرف «${adm.displayName}» وتفعيل صلاحياته بنجاح.`
+          : `تم رفض طلب المشرف «${adm.displayName}».`
+      );
+    } catch {
+      showNotice("error", "تعذر الاتصال بالخادم");
+    } finally {
+      setProcessingApprovalId(null);
+    }
+  };
+
+  const handleChangeOwnPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (newPasswordInput.length < 8) {
+      showNotice("error", "كلمة المرور الجديدة يجب أن تكون 8 خانات على الأقل");
+      return;
+    }
+    if (newPasswordInput !== confirmPasswordInput) {
+      showNotice("error", "تأكيد كلمة المرور الجديدة غير متطابق");
+      return;
+    }
+    setChangingPassword(true);
+    try {
+      const res = await fetch("/api/auth/change-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          currentPassword: currentPasswordInput,
+          newPassword: newPasswordInput,
+          confirmPassword: confirmPasswordInput,
+        }),
+      });
+      const json = (await res.json()) as { error?: string };
+      if (!res.ok) {
+        showNotice("error", json.error || "تعذر تغيير كلمة المرور");
+        return;
+      }
+      setCurrentPasswordInput("");
+      setNewPasswordInput("");
+      setConfirmPasswordInput("");
+      setShowChangePassword(false);
+      showNotice("success", "تم تحديث كلمة المرور بنجاح.");
+    } catch {
+      showNotice("error", "تعذر الاتصال بالخادم");
+    } finally {
+      setChangingPassword(false);
+    }
+  };
+
   const showNotice = (type: "success" | "error", text: string) => {
     setNotice({ type, text });
     window.scrollTo({ top: 0, behavior: "smooth" });
@@ -759,6 +874,7 @@ export function AdminDashboardClient({
           password: adminPassword || undefined,
           permissions: adminPermissions,
           isActive: adminIsActive,
+          ...(editingAdminId && adminIsActive ? { approvalStatus: "approved" as const } : {}),
         }),
       });
       const result = await res.json();
@@ -846,7 +962,10 @@ export function AdminDashboardClient({
     },
     {
       id: "admins" as AdminTab,
-      label: `المشرفون والصلاحيات (${admins.length + 1})`,
+      label:
+        pendingAdmins.length > 0
+          ? `المشرفون والصلاحيات (${subAdmins.length + 1}) • ${pendingAdmins.length} قيد الاعتماد`
+          : `المشرفون والصلاحيات (${subAdmins.length + 1})`,
       icon: Users,
       visible: canPermission("manage_admins"),
     },
@@ -1315,6 +1434,20 @@ export function AdminDashboardClient({
                               {lesson.mindMapImages.length} خريطة ذهنية
                             </span>
                           )}
+                          {currentAdmin.role === "owner" &&
+                            (lesson.addedByName || lesson.addedByEmail) && (
+                              <span
+                                title={lesson.addedByEmail || lesson.addedByName || undefined}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200/80 text-amber-900 font-medium"
+                              >
+                                أضافه: {lesson.addedByName || lesson.addedByEmail}
+                                {lesson.addedByName && lesson.addedByEmail ? (
+                                  <span dir="ltr" className="text-[10px] text-amber-700/90 font-mono">
+                                    ({lesson.addedByEmail})
+                                  </span>
+                                ) : null}
+                              </span>
+                            )}
                         </div>
                         <p className="font-semibold text-sm text-[#2D1626] truncate">
                           {lesson.title}
@@ -1723,6 +1856,15 @@ export function AdminDashboardClient({
                                       {lesson.mindMapImages.length}
                                     </span>
                                   )}
+                                  {currentAdmin.role === "owner" &&
+                                    (lesson.addedByName || lesson.addedByEmail) && (
+                                      <span
+                                        title={lesson.addedByEmail || lesson.addedByName || undefined}
+                                        className="shrink-0 hidden sm:inline-flex items-center px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200/80 text-amber-900 text-[10px] font-medium"
+                                      >
+                                        أضافه: {lesson.addedByName || lesson.addedByEmail}
+                                      </span>
+                                    )}
                                 </div>
 
                                 <div className="flex items-center gap-0.5 shrink-0">
@@ -2227,16 +2369,16 @@ export function AdminDashboardClient({
 
                 <div>
                   <label className="block text-xs font-semibold text-[#2D1626] mb-1">
-                    اسم المستخدم للدخول *
+                    البريد الإلكتروني للدخول *
                   </label>
                   <input
-                    type="text"
+                    type="email"
                     required
                     disabled={Boolean(editingAdminId)}
                     dir="ltr"
                     value={adminUsername}
                     onChange={(e) => setAdminUsername(e.target.value)}
-                    placeholder="sara_admin"
+                    placeholder="admin@example.com"
                     className="w-full px-3.5 py-2 rounded-xl border border-[#EBC6DD] text-sm text-left focus:outline-none focus:border-[#8E3A7A] disabled:bg-[#FAF3F6] disabled:text-[#6E4E65]"
                   />
                 </div>
@@ -2248,13 +2390,13 @@ export function AdminDashboardClient({
                   <span>
                     {editingAdminId
                       ? "كلمة مرور جديدة (اتركها فارغة للإبقاء على الحالية)"
-                      : "كلمة المرور * (6 خانات على الأقل)"}
+                      : "كلمة المرور * (8 خانات على الأقل)"}
                   </span>
                 </label>
                 <input
                   type="password"
                   required={!editingAdminId}
-                  minLength={6}
+                  minLength={8}
                   dir="ltr"
                   value={adminPassword}
                   onChange={(e) => setAdminPassword(e.target.value)}
@@ -2349,7 +2491,7 @@ export function AdminDashboardClient({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h2 className="font-serif-arabic text-xl font-bold text-[#2D1626]">
-                    فريق المشرفين ({admins.length + 1})
+                    فريق المشرفين ({subAdmins.length + 1})
                   </h2>
                   <p className="text-xs text-[#6E4E65]">
                     تتم مزامنة التعديلات تلقائياً بين جميع المشرفين المتصلين في نفس الوقت
@@ -2359,38 +2501,190 @@ export function AdminDashboardClient({
 
               <div className="space-y-3">
                 {/* Root Owner Card */}
-                <div className="rounded-2xl border-2 border-[#8E3A7A]/30 bg-[#FAF3F6]/70 p-4 flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <div className="flex items-center gap-2 mb-1">
-                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#8E3A7A] text-white text-xs font-semibold">
-                        <Shield className="w-3 h-3" />
-                        المدير العام (المالك)
-                      </span>
-                      <span className="inline-flex items-center gap-1 text-[11px] text-emerald-700 font-medium">
-                        <span className="w-2 h-2 rounded-full bg-emerald-500" />
-                        كامل الصلاحيات
-                      </span>
+                <div className="rounded-2xl border-2 border-[#8E3A7A]/30 bg-[#FAF3F6]/70 p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2 mb-1">
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#8E3A7A] text-white text-xs font-semibold">
+                          <Shield className="w-3 h-3" />
+                          المدير العام (المالك)
+                        </span>
+                        <span className="inline-flex items-center gap-1 text-[11px] text-emerald-700 font-medium">
+                          <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                          كامل الصلاحيات
+                        </span>
+                      </div>
+                      <p dir="ltr" className="font-mono text-sm font-bold text-[#2D1626] text-right">
+                        {ownerAdminRecord?.username || "abdullah.abusalah@gmail.com"}
+                      </p>
                     </div>
-                    <p className="font-bold text-sm text-[#2D1626]">
-                      الحساب الأساسي (يُضبط عبر إعدادات البيئة <code className="font-mono">ADMIN_USERNAME</code>)
-                    </p>
+
+                    {currentAdmin.role === "owner" && (
+                      <button
+                        type="button"
+                        onClick={() => setShowChangePassword((prev) => !prev)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-[#EBC6DD] hover:border-[#8E3A7A] text-xs font-semibold text-[#8E3A7A] cursor-pointer transition-colors"
+                      >
+                        <KeyRound className="w-3.5 h-3.5" />
+                        <span>{showChangePassword ? "إغلاق" : "تغيير كلمة المرور"}</span>
+                      </button>
+                    )}
                   </div>
+
+                  {currentAdmin.role === "owner" && showChangePassword && (
+                    <form
+                      onSubmit={handleChangeOwnPassword}
+                      className="pt-3 border-t border-[#EBC6DD] grid grid-cols-1 sm:grid-cols-3 gap-2.5"
+                    >
+                      <input
+                        type="password"
+                        required
+                        dir="ltr"
+                        value={currentPasswordInput}
+                        onChange={(e) => setCurrentPasswordInput(e.target.value)}
+                        placeholder="كلمة المرور الحالية"
+                        className="px-3 py-2 rounded-xl border border-[#EBC6DD] bg-white text-xs text-left focus:outline-none focus:border-[#8E3A7A]"
+                      />
+                      <input
+                        type="password"
+                        required
+                        minLength={8}
+                        dir="ltr"
+                        value={newPasswordInput}
+                        onChange={(e) => setNewPasswordInput(e.target.value)}
+                        placeholder="كلمة المرور الجديدة (8+)"
+                        className="px-3 py-2 rounded-xl border border-[#EBC6DD] bg-white text-xs text-left focus:outline-none focus:border-[#8E3A7A]"
+                      />
+                      <input
+                        type="password"
+                        required
+                        minLength={8}
+                        dir="ltr"
+                        value={confirmPasswordInput}
+                        onChange={(e) => setConfirmPasswordInput(e.target.value)}
+                        placeholder="تأكيد كلمة المرور الجديدة"
+                        className="px-3 py-2 rounded-xl border border-[#EBC6DD] bg-white text-xs text-left focus:outline-none focus:border-[#8E3A7A]"
+                      />
+                      <div className="sm:col-span-3 flex justify-end">
+                        <button
+                          type="submit"
+                          disabled={changingPassword}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#8E3A7A] hover:bg-[#6F2B5F] text-white text-xs font-semibold disabled:opacity-60 cursor-pointer"
+                        >
+                          {changingPassword && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                          <span>حفظ كلمة المرور الجديدة</span>
+                        </button>
+                      </div>
+                    </form>
+                  )}
                 </div>
 
-                {admins.length === 0 ? (
+                {/* Pending Sub-Admin Approval Requests */}
+                {pendingAdmins.length > 0 && (
+                  <div className="rounded-2xl border-2 border-amber-300 bg-amber-50/70 p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-sm font-bold text-amber-950 flex items-center gap-2">
+                        <span className="w-2.5 h-2.5 rounded-full bg-amber-500 animate-pulse" />
+                        <span>طلبات انضمام قيد الاعتماد ({pendingAdmins.length})</span>
+                      </h3>
+                      <span className="text-[11px] text-amber-800">
+                        حدّد الصفحات والصلاحيات ثم اضغط اعتماد أو رفض
+                      </span>
+                    </div>
+
+                    <div className="space-y-3">
+                      {pendingAdmins.map((adm) => {
+                        const selectedPerms = getPendingPerms(adm.id);
+                        const busy = processingApprovalId === adm.id;
+                        return (
+                          <div
+                            key={adm.id}
+                            className="rounded-xl border border-amber-200 bg-white p-4 space-y-3"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-bold text-sm text-[#2D1626]">
+                                  {adm.displayName}
+                                </span>
+                                <span
+                                  dir="ltr"
+                                  className="text-xs px-2 py-0.5 rounded-md bg-[#FAF3F6] border border-[#EBC6DD] text-[#8E3A7A] font-mono"
+                                >
+                                  {adm.username}
+                                </span>
+                                <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 font-bold">
+                                  قيد الاعتماد
+                                </span>
+                              </div>
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                              {ALL_ADMIN_PERMISSIONS.map((perm) => {
+                                const checked = selectedPerms.includes(perm);
+                                return (
+                                  <label
+                                    key={perm}
+                                    className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-xs cursor-pointer transition-colors ${
+                                      checked
+                                        ? "border-[#8E3A7A] bg-[#FAF3F6] text-[#2D1626] font-semibold"
+                                        : "border-[#EBC6DD]/60 text-[#6E4E65] hover:bg-[#FAF3F6]/50"
+                                    }`}
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={checked}
+                                      onChange={() => togglePendingPerm(adm.id, perm)}
+                                      className="w-3.5 h-3.5 accent-[#8E3A7A]"
+                                    />
+                                    <span>{ADMIN_PERMISSION_LABELS[perm]?.title || perm}</span>
+                                  </label>
+                                );
+                              })}
+                            </div>
+
+                            <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => handleReviewPendingAdmin(adm, "rejected")}
+                                className="px-3.5 py-1.5 rounded-xl border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-bold disabled:opacity-60 cursor-pointer transition-colors"
+                              >
+                                رفض الطلب
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => handleReviewPendingAdmin(adm, "approved")}
+                                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold disabled:opacity-60 cursor-pointer transition-colors"
+                              >
+                                {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                                <span>اعتماد المشرف</span>
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {reviewedAdmins.length === 0 && pendingAdmins.length === 0 ? (
                   <div className="rounded-xl border border-dashed border-[#D68FBF] p-8 text-center text-sm text-[#6E4E65]">
-                    لم تقم بإضافة مشرفين إضافيين بعد. استخدم النموذج لإضافة مشرفين وتخصيص صلاحياتهم.
+                    لم تقم بإضافة مشرفين إضافيين بعد. يمكن لأي مشرف التسجيل من صفحة الدخول ليظهر هنا للاعتماد، أو إضافته مباشرة من النموذج.
                   </div>
                 ) : (
-                  admins.map((adm) => {
+                  reviewedAdmins.map((adm) => {
                     const online = isRecentlyOnline(adm.lastActiveAt);
+                    const isRejected = adm.approvalStatus === "rejected";
                     return (
                       <div
                         key={adm.id}
                         className={`rounded-2xl border p-4 transition-colors ${
-                          adm.isActive
-                            ? "border-[#EBC6DD] bg-white hover:border-[#D68FBF]"
-                            : "border-gray-200 bg-gray-50/70 opacity-75"
+                          isRejected
+                            ? "border-red-200 bg-red-50/40"
+                            : adm.isActive
+                              ? "border-[#EBC6DD] bg-white hover:border-[#D68FBF]"
+                              : "border-gray-200 bg-gray-50/70 opacity-75"
                         }`}
                       >
                         <div className="flex flex-wrap items-start justify-between gap-3">
@@ -2403,20 +2697,24 @@ export function AdminDashboardClient({
                                 dir="ltr"
                                 className="text-xs px-2 py-0.5 rounded-md bg-[#FAF3F6] border border-[#EBC6DD] text-[#8E3A7A] font-mono"
                               >
-                                @{adm.username}
+                                {adm.username}
                               </span>
-                              {!adm.isActive ? (
-                                <span className="text-[11px] px-2 py-0.5 rounded-full bg-red-100 text-red-700 font-medium">
+                              {isRejected ? (
+                                <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-red-100 text-red-700 font-bold">
+                                  مرفوض
+                                </span>
+                              ) : !adm.isActive ? (
+                                <span className="text-[11px] px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-medium">
                                   موقوف
                                 </span>
                               ) : online ? (
-                                <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 font-medium">
+                                <span className="inline-flex items-center gap-1 text-[11px] px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 font-bold">
                                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                                  متصل الآن
+                                  معتمد • متصل الآن
                                 </span>
                               ) : (
-                                <span className="text-[11px] px-2 py-0.5 rounded-full bg-[#FAF3F6] text-[#6E4E65]">
-                                  مفعّل
+                                <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 font-bold">
+                                  معتمد
                                 </span>
                               )}
                             </div>

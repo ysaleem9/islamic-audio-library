@@ -20,11 +20,19 @@ function getAuthSecret(): string {
   return process.env.AUTH_SECRET || "local-dev-secret-change-in-production-32chars";
 }
 
+export const PRIMARY_OWNER_EMAIL = "abdullah.abusalah@gmail.com";
+
 export function getAdminCredentials() {
-  const username = (process.env.ADMIN_USERNAME || "admin").trim();
-  const password = process.env.ADMIN_PASSWORD || "admin123";
-  const isDefault = !process.env.ADMIN_PASSWORD || process.env.ADMIN_PASSWORD === "changeme123";
+  const username = PRIMARY_OWNER_EMAIL;
+  const password = "";
+  const isDefault = false;
   return { username, password, isDefault };
+}
+
+export async function isOwnerSetupRequired(): Promise<boolean> {
+  const dbOwner =
+    (await getAdminUserById("owner")) || (await getAdminUserByUsername(PRIMARY_OWNER_EMAIL));
+  return !(dbOwner && dbOwner.passwordHash);
 }
 
 function getOwnerProfile(): AdminUser {
@@ -94,17 +102,12 @@ export async function getAdminSession(): Promise<AdminUser | null> {
   const parsed = verifySessionToken(token);
   if (!parsed) return null;
 
-  const ownerCreds = getAdminCredentials();
-  if (
-    parsed.id === "owner" ||
-    parsed.username.toLowerCase() === ownerCreds.username.toLowerCase()
-  ) {
-    return getOwnerProfile();
-  }
-
   const record =
     (await getAdminUserById(parsed.id)) || (await getAdminUserByUsername(parsed.username));
-  if (!record || !record.isActive) return null;
+  if (!record || !record.isActive || !record.passwordHash) return null;
+  if (record.role !== "owner" && record.approvalStatus && record.approvalStatus !== "approved") {
+    return null;
+  }
 
   // Non-blocking activity timestamp update so concurrent admins show live activity
   void touchAdminActivity(record.id).catch(() => undefined);
@@ -140,34 +143,44 @@ export async function clearAdminSessionCookie(): Promise<void> {
   cookieStore.delete(COOKIE_NAME);
 }
 
+export async function authenticateAdminUserDetailed(
+  username: string,
+  password: string
+): Promise<{ user?: AdminUser; error?: string }> {
+  const cleanUser = username.trim().toLowerCase();
+  if (!cleanUser || !password) {
+    return { error: "يرجى إدخال البريد الإلكتروني وكلمة المرور" };
+  }
+
+  const record = await getAdminUserByUsername(cleanUser);
+  if (!record || !record.passwordHash) {
+    return { error: "البريد الإلكتروني أو كلمة المرور غير صحيحة" };
+  }
+  if (!verifyPasswordHash(password, record.passwordHash)) {
+    return { error: "البريد الإلكتروني أو كلمة المرور غير صحيحة" };
+  }
+  if (record.role !== "owner") {
+    if (record.approvalStatus === "pending") {
+      return {
+        error: `حسابك قيد الاعتماد من المدير الرئيسي (${PRIMARY_OWNER_EMAIL}). يرجى الانتظار حتى تتم الموافقة عليه.`,
+      };
+    }
+    if (record.approvalStatus === "rejected") {
+      return { error: "تم رفض طلب انضمام هذا الحساب من قبل المدير الرئيسي." };
+    }
+  }
+  if (!record.isActive) {
+    return { error: "هذا الحساب موقوف حالياً من قبل المدير الرئيسي." };
+  }
+
+  await touchAdminActivity(record.id);
+  return { user: toPublicAdminUser(record) };
+}
+
 export async function authenticateAdminUser(
   username: string,
   password: string
 ): Promise<AdminUser | null> {
-  const cleanUser = username.trim();
-  if (!cleanUser || !password) return null;
-
-  // 1. Check root owner credentials from environment / defaults
-  const expected = getAdminCredentials();
-  const uOwnerMatch =
-    cleanUser.toLowerCase().length === expected.username.toLowerCase().length &&
-    crypto.timingSafeEqual(
-      Buffer.from(cleanUser.toLowerCase()),
-      Buffer.from(expected.username.toLowerCase())
-    );
-  const pOwnerMatch =
-    password.length === expected.password.length &&
-    crypto.timingSafeEqual(Buffer.from(password), Buffer.from(expected.password));
-
-  if (uOwnerMatch && pOwnerMatch) {
-    return getOwnerProfile();
-  }
-
-  // 2. Check database admin users
-  const record = await getAdminUserByUsername(cleanUser);
-  if (!record || !record.isActive) return null;
-  if (!verifyPasswordHash(password, record.passwordHash)) return null;
-
-  await touchAdminActivity(record.id);
-  return toPublicAdminUser(record);
+  const result = await authenticateAdminUserDetailed(username, password);
+  return result.user || null;
 }

@@ -44,14 +44,28 @@ function createSlug(text) {
   return cleaned || "series";
 }
 
+const PRIMARY_OWNER_EMAIL = "abdullah.abusalah@gmail.com";
+const ADMIN_EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+function isValidAdminEmail(value) {
+  return ADMIN_EMAIL_REGEX.test(String(value || "").trim().toLowerCase());
+}
+
 function getAuthSecret(env) {
   return env.AUTH_SECRET || "fatima-hijazi-audio-library-secret-key-2026";
 }
 
-function getOwnerCreds(env) {
-  const username = (env.ADMIN_USERNAME || "admin").trim();
-  const password = env.ADMIN_PASSWORD || "admin123";
-  return { username, password, isDefault: false };
+function getOwnerCreds() {
+  return { username: PRIMARY_OWNER_EMAIL, password: "", isDefault: false };
+}
+
+async function isOwnerSetupRequired(env) {
+  const row = await env.DB.prepare(
+    "SELECT id, password_hash FROM admin_users WHERE id = 'owner' OR lower(username) = ?1 LIMIT 1"
+  )
+    .bind(PRIMARY_OWNER_EMAIL)
+    .first();
+  return !(row && row.password_hash);
 }
 
 function getOwnerProfile(env) {
@@ -211,6 +225,32 @@ function parseMindMapImages(val) {
   return out;
 }
 
+let d1ApprovalEnsured = false;
+async function ensureD1AdminApprovalColumn(env) {
+  if (d1ApprovalEnsured) return;
+  try {
+    await env.DB.prepare(
+      "ALTER TABLE admin_users ADD COLUMN approval_status TEXT NOT NULL DEFAULT 'approved'"
+    ).run();
+  } catch {
+    // Already exists
+  }
+  d1ApprovalEnsured = true;
+}
+
+let d1LessonAuditEnsured = false;
+async function ensureD1LessonAuditColumns(env) {
+  if (d1LessonAuditEnsured) return;
+  for (const col of ["added_by_id", "added_by_name", "added_by_email"]) {
+    try {
+      await env.DB.prepare(`ALTER TABLE lessons ADD COLUMN ${col} TEXT`).run();
+    } catch {
+      // Already exists
+    }
+  }
+  d1LessonAuditEnsured = true;
+}
+
 function mapLesson(row) {
   return {
     id: String(row.id),
@@ -227,17 +267,28 @@ function mapLesson(row) {
     playsCount: Number(row.plays_count ?? 0),
     isFeatured: Boolean(row.is_featured),
     mindMapImages: parseMindMapImages(row.mind_map_images),
+    addedById: row.added_by_id ? String(row.added_by_id) : null,
+    addedByName: row.added_by_name ? String(row.added_by_name) : null,
+    addedByEmail: row.added_by_email ? String(row.added_by_email) : null,
     createdAt: String(row.created_at ?? new Date().toISOString()),
   };
 }
 
 function mapAdmin(row, includeHash = false) {
   const role = row.role === "owner" ? "owner" : "admin";
+  const rawStatus = String(row.approval_status ?? "approved");
+  const approvalStatus =
+    role === "owner"
+      ? "approved"
+      : rawStatus === "pending" || rawStatus === "rejected"
+        ? rawStatus
+        : "approved";
   const base = {
     id: String(row.id),
     username: String(row.username),
     displayName: String(row.display_name ?? row.username),
     role,
+    approvalStatus,
     permissions: role === "owner" ? [...ALL_PERMISSIONS] : normalizePermissions(row.permissions),
     isActive: row.is_active !== false && row.is_active !== 0,
     createdAt: String(row.created_at ?? new Date().toISOString()),
@@ -253,19 +304,17 @@ async function getAdminSession(request, env) {
   const parsed = verifySessionToken(token, env);
   if (!parsed) return null;
 
-  const ownerCreds = getOwnerCreds(env);
-  if (parsed.id === "owner" || parsed.username.toLowerCase() === ownerCreds.username.toLowerCase()) {
-    return getOwnerProfile(env);
-  }
-
   const row = await env.DB.prepare(
     "SELECT * FROM admin_users WHERE id = ?1 OR lower(username) = ?2 LIMIT 1"
   )
     .bind(parsed.id, parsed.username.toLowerCase())
     .first();
-  if (!row) return null;
+  if (!row || !row.password_hash) return null;
   const admin = mapAdmin(row, false);
   if (!admin.isActive) return null;
+  if (admin.role !== "owner" && admin.approvalStatus && admin.approvalStatus !== "approved") {
+    return null;
+  }
 
   const now = new Date().toISOString();
   env.DB.prepare("UPDATE admin_users SET last_active_at = ?1 WHERE id = ?2")
@@ -349,33 +398,206 @@ async function handleApi(request, env, url) {
     return jsonResponse(data);
   }
 
+  if (path === "/api/auth/setup-status" && method === "GET") {
+    const needsOwnerSetup = await isOwnerSetupRequired(env);
+    const owner = getOwnerCreds(env);
+    return jsonResponse({
+      needsOwnerSetup,
+      ownerEmail: needsOwnerSetup ? owner.username : undefined,
+    });
+  }
+
+  if (path === "/api/auth/setup-owner" && method === "POST") {
+    const needsSetup = await isOwnerSetupRequired(env);
+    if (!needsSetup) {
+      return jsonResponse(
+        { error: "تم إعداد كلمة مرور المدير الرئيسي مسبقاً. يرجى تسجيل الدخول." },
+        403
+      );
+    }
+    const body = await request.json();
+    const email = String(body.email || "").trim().toLowerCase();
+    const password = String(body.password || "");
+    const confirmPassword = String(body.confirmPassword || "");
+    const expectedOwner = getOwnerCreds(env).username.toLowerCase();
+
+    if (email !== expectedOwner) {
+      return jsonResponse(
+        { error: "البريد الإلكتروني لا يطابق بريد المدير الرئيسي المعتمد للموقع" },
+        403
+      );
+    }
+    if (password.length < 8) {
+      return jsonResponse({ error: "كلمة المرور يجب أن تتكون من 8 خانات على الأقل" }, 400);
+    }
+    if (password !== confirmPassword) {
+      return jsonResponse({ error: "تأكيد كلمة المرور غير متطابق" }, 400);
+    }
+
+    const now = new Date().toISOString();
+    const passwordHash = hashPassword(password);
+    await env.DB.prepare(
+      `INSERT INTO admin_users (id, username, display_name, password_hash, role, permissions, is_active, created_at, last_active_at)
+       VALUES ('owner', ?1, 'المدير العام (المالك)', ?2, 'owner', ?3, 1, ?4, ?4)`
+    )
+      .bind(email, passwordHash, JSON.stringify(ALL_PERMISSIONS), now)
+      .run();
+
+    const ownerUser = {
+      id: "owner",
+      username: email,
+      displayName: "المدير العام (المالك)",
+      role: "owner",
+      permissions: [...ALL_PERMISSIONS],
+      isActive: true,
+      createdAt: now,
+      lastActiveAt: now,
+    };
+    const token = createSessionToken({ id: ownerUser.id, username: ownerUser.username }, env);
+    const maxAge = Math.floor(SESSION_TTL_MS / 1000);
+    const cookie = `${COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age=${maxAge}`;
+    return jsonResponse({ ok: true, user: ownerUser }, 201, { "Set-Cookie": cookie });
+  }
+
+  if (path === "/api/auth/change-password" && method === "POST") {
+    const session = await getAdminSession(request, env);
+    if (!session) return jsonResponse({ error: "غير مصرح" }, 401);
+    const body = await request.json();
+    const currentPassword = String(body.currentPassword || "");
+    const newPassword = String(body.newPassword || "");
+    const confirmPassword = String(body.confirmPassword || "");
+
+    if (!currentPassword || !newPassword) {
+      return jsonResponse({ error: "يرجى إدخال كلمة المرور الحالية والجديدة" }, 400);
+    }
+    if (newPassword.length < 8) {
+      return jsonResponse({ error: "كلمة المرور الجديدة يجب أن تكون 8 خانات على الأقل" }, 400);
+    }
+    if (newPassword !== confirmPassword) {
+      return jsonResponse({ error: "تأكيد كلمة المرور الجديدة غير متطابق" }, 400);
+    }
+
+    const row = await env.DB.prepare("SELECT * FROM admin_users WHERE id = ?1 LIMIT 1")
+      .bind(session.id)
+      .first();
+    if (!row) {
+      return jsonResponse({ error: "تعذر العثور على سجل الحساب في قاعدة البيانات" }, 400);
+    }
+    const rec = mapAdmin(row, true);
+    if (!verifyPasswordHash(currentPassword, rec.passwordHash)) {
+      return jsonResponse({ error: "كلمة المرور الحالية غير صحيحة" }, 400);
+    }
+
+    const nextHash = hashPassword(newPassword);
+    await env.DB.prepare("UPDATE admin_users SET password_hash = ?1 WHERE id = ?2")
+      .bind(nextHash, rec.id)
+      .run();
+    return jsonResponse({ ok: true });
+  }
+
+  if (path === "/api/auth/register" && method === "POST") {
+    await ensureD1AdminApprovalColumn(env);
+    const body = await request.json();
+    const email = String(body.email || "").trim().toLowerCase();
+    const displayName = String(body.displayName || "").trim();
+    const password = String(body.password || "");
+    const confirmPassword = String(body.confirmPassword || "");
+
+    if (!displayName || displayName.length < 2) {
+      return jsonResponse({ error: "يرجى إدخال الاسم الكامل" }, 400);
+    }
+    if (!isValidAdminEmail(email)) {
+      return jsonResponse({ error: "يرجى إدخال بريد إلكتروني صالح" }, 400);
+    }
+    if (email === PRIMARY_OWNER_EMAIL.toLowerCase()) {
+      return jsonResponse({ error: "هذا البريد مخصص للمدير الرئيسي للموقع" }, 400);
+    }
+    if (password.length < 8) {
+      return jsonResponse({ error: "كلمة المرور يجب أن تتكون من 8 خانات على الأقل" }, 400);
+    }
+    if (password !== confirmPassword) {
+      return jsonResponse({ error: "تأكيد كلمة المرور غير متطابق" }, 400);
+    }
+
+    const existing = await env.DB.prepare(
+      "SELECT id FROM admin_users WHERE lower(username) = ?1 LIMIT 1"
+    )
+      .bind(email)
+      .first();
+    if (existing) {
+      return jsonResponse({ error: "هذا البريد الإلكتروني مسجل مسبقاً" }, 400);
+    }
+
+    const id = `adm-${crypto.randomBytes(5).toString("hex")}`;
+    const createdAt = new Date().toISOString();
+    const passwordHash = hashPassword(password);
+    await env.DB.prepare(
+      `INSERT INTO admin_users (id, username, display_name, password_hash, role, approval_status, permissions, is_active, created_at)
+       VALUES (?1, ?2, ?3, ?4, 'admin', 'pending', '[]', 0, ?5)`
+    )
+      .bind(id, email, displayName, passwordHash, createdAt)
+      .run();
+
+    return jsonResponse(
+      {
+        ok: true,
+        user: {
+          id,
+          username: email,
+          displayName,
+          role: "admin",
+          approvalStatus: "pending",
+          permissions: [],
+          isActive: false,
+          createdAt,
+        },
+        message:
+          "تم تسجيل طلبك بنجاح وحالتك الآن «قيد الاعتماد». سيتمكن حسابك من الدخول فور موافقة المدير الرئيسي.",
+      },
+      201
+    );
+  }
+
   if (path === "/api/auth/login" && method === "POST") {
     const body = await request.json();
-    const username = String(body.username || "").trim();
+    const username = String(body.email || body.username || "").trim().toLowerCase();
     const password = String(body.password || "");
-    const owner = getOwnerCreds(env);
+    if (!isValidAdminEmail(username) || !password) {
+      return jsonResponse({ error: "يرجى إدخال بريد إلكتروني صالح وكلمة المرور" }, 400);
+    }
 
-    let adminUser = null;
-    if (username.toLowerCase() === owner.username.toLowerCase() && password === owner.password) {
-      adminUser = getOwnerProfile(env);
-    } else {
-      const row = await env.DB.prepare("SELECT * FROM admin_users WHERE lower(username) = ?1 LIMIT 1")
-        .bind(username.toLowerCase())
-        .first();
-      if (row) {
-        const rec = mapAdmin(row, true);
-        if (rec.isActive && verifyPasswordHash(password, rec.passwordHash)) {
-          const now = new Date().toISOString();
-          await env.DB.prepare("UPDATE admin_users SET last_active_at = ?1 WHERE id = ?2").bind(now, rec.id).run();
-          delete rec.passwordHash;
-          adminUser = rec;
-        }
+    const row = await env.DB.prepare("SELECT * FROM admin_users WHERE lower(username) = ?1 LIMIT 1")
+      .bind(username)
+      .first();
+    if (!row) {
+      return jsonResponse({ error: "البريد الإلكتروني أو كلمة المرور غير صحيحة" }, 401);
+    }
+
+    const rec = mapAdmin(row, true);
+    if (!rec.passwordHash || !verifyPasswordHash(password, rec.passwordHash)) {
+      return jsonResponse({ error: "البريد الإلكتروني أو كلمة المرور غير صحيحة" }, 401);
+    }
+    if (rec.role !== "owner") {
+      if (rec.approvalStatus === "pending") {
+        return jsonResponse(
+          {
+            error: `حسابك قيد الاعتماد من المدير الرئيسي (${PRIMARY_OWNER_EMAIL}). يرجى الانتظار حتى تتم الموافقة عليه.`,
+          },
+          401
+        );
+      }
+      if (rec.approvalStatus === "rejected") {
+        return jsonResponse({ error: "تم رفض طلب انضمام هذا الحساب من قبل المدير الرئيسي." }, 401);
       }
     }
-
-    if (!adminUser) {
-      return jsonResponse({ error: "اسم المستخدم أو كلمة المرور غير صحيحة أو الحساب موقوف" }, 401);
+    if (!rec.isActive) {
+      return jsonResponse({ error: "هذا الحساب موقوف حالياً من قبل المدير الرئيسي." }, 401);
     }
+
+    const now = new Date().toISOString();
+    await env.DB.prepare("UPDATE admin_users SET last_active_at = ?1 WHERE id = ?2").bind(now, rec.id).run();
+    delete rec.passwordHash;
+    const adminUser = rec;
 
     const token = createSessionToken({ id: adminUser.id, username: adminUser.username }, env);
     const maxAge = Math.floor(SESSION_TTL_MS / 1000);
@@ -417,6 +639,7 @@ async function handleApi(request, env, url) {
         if (!hasPerm(session, "import_archive") && !hasPerm(session, "manage_lessons")) {
           return jsonResponse({ error: "ليس لديك صلاحية استيراد الدروس" }, 403);
         }
+        await ensureD1LessonAuditColumns(env);
         const created = [];
         for (const item of body.lessons) {
           if (!item.title || !item.audioUrl) continue;
@@ -437,13 +660,16 @@ async function handleApi(request, env, url) {
             publishedAt: String(item.publishedAt || today),
             playsCount: 0,
             isFeatured: Boolean(item.isFeatured),
+            addedById: session.id,
+            addedByName: session.displayName,
+            addedByEmail: session.username,
             createdAt: now,
           };
           await env.DB.prepare(
-            `INSERT INTO lessons (id, title, series_id, episode_number, category, description, notes, audio_url, archive_identifier, duration_seconds, published_at, plays_count, is_featured, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 0, ?12, ?13)`
+            `INSERT INTO lessons (id, title, series_id, episode_number, category, description, notes, audio_url, archive_identifier, duration_seconds, published_at, plays_count, is_featured, added_by_id, added_by_name, added_by_email, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 0, ?12, ?13, ?14, ?15, ?16)`
           )
-            .bind(l.id, l.title, l.seriesId, l.episodeNumber, l.category, l.description, l.notes, l.audioUrl, l.archiveIdentifier, l.durationSeconds, l.publishedAt, l.isFeatured ? 1 : 0, l.createdAt)
+            .bind(l.id, l.title, l.seriesId, l.episodeNumber, l.category, l.description, l.notes, l.audioUrl, l.archiveIdentifier, l.durationSeconds, l.publishedAt, l.isFeatured ? 1 : 0, l.addedById, l.addedByName, l.addedByEmail, l.createdAt)
             .run();
           created.push(l);
         }
@@ -453,6 +679,7 @@ async function handleApi(request, env, url) {
       if (!hasPerm(session, "manage_lessons")) {
         return jsonResponse({ error: "ليس لديك صلاحية إدارة الدروس" }, 403);
       }
+      await ensureD1LessonAuditColumns(env);
       const id = `les-${crypto.randomBytes(5).toString("hex")}`;
       const today = new Date().toISOString().slice(0, 10);
       const now = new Date().toISOString();
@@ -471,13 +698,16 @@ async function handleApi(request, env, url) {
         playsCount: 0,
         isFeatured: Boolean(body.isFeatured),
         mindMapImages: parseMindMapImages(body.mindMapImages),
+        addedById: session.id,
+        addedByName: session.displayName,
+        addedByEmail: session.username,
         createdAt: now,
       };
       await env.DB.prepare(
-        `INSERT INTO lessons (id, title, series_id, episode_number, category, description, notes, audio_url, archive_identifier, duration_seconds, published_at, plays_count, is_featured, mind_map_images, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 0, ?12, ?13, ?14)`
+        `INSERT INTO lessons (id, title, series_id, episode_number, category, description, notes, audio_url, archive_identifier, duration_seconds, published_at, plays_count, is_featured, mind_map_images, added_by_id, added_by_name, added_by_email, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 0, ?12, ?13, ?14, ?15, ?16, ?17)`
       )
-        .bind(l.id, l.title, l.seriesId, l.episodeNumber, l.category, l.description, l.notes, l.audioUrl, l.archiveIdentifier, l.durationSeconds, l.publishedAt, l.isFeatured ? 1 : 0, JSON.stringify(l.mindMapImages || []), l.createdAt)
+        .bind(l.id, l.title, l.seriesId, l.episodeNumber, l.category, l.description, l.notes, l.audioUrl, l.archiveIdentifier, l.durationSeconds, l.publishedAt, l.isFeatured ? 1 : 0, JSON.stringify(l.mindMapImages || []), l.addedById, l.addedByName, l.addedByEmail, l.createdAt)
         .run();
       return jsonResponse(l, 201);
     }
@@ -665,11 +895,11 @@ async function handleApi(request, env, url) {
       if (!hasPerm(session, "manage_admins")) return jsonResponse({ error: "ليس لديك صلاحية" }, 403);
       const body = await request.json();
       const username = String(body.username || "").trim().toLowerCase();
-      if (!/^[a-z0-9_.-]{3,32}$/.test(username)) {
-        return jsonResponse({ error: "اسم المستخدم يجب أن يتكون من 3 إلى 32 حرفاً إنجليزياً أو رقماً" }, 400);
+      if (!isValidAdminEmail(username)) {
+        return jsonResponse({ error: "يرجى إدخال بريد إلكتروني صالح كاسم مستخدم للمشرف" }, 400);
       }
-      if (!body.password || String(body.password).length < 6) {
-        return jsonResponse({ error: "كلمة المرور يجب أن تكون 6 خانات على الأقل" }, 400);
+      if (!body.password || String(body.password).length < 8) {
+        return jsonResponse({ error: "كلمة المرور يجب أن تكون 8 خانات على الأقل" }, 400);
       }
       const existing = await env.DB.prepare("SELECT id FROM admin_users WHERE lower(username) = ?1 LIMIT 1").bind(username).first();
       if (existing) return jsonResponse({ error: "اسم المستخدم مستخدم بالفعل" }, 400);
@@ -711,6 +941,7 @@ async function handleApi(request, env, url) {
     if (id === "owner") return jsonResponse({ error: "لا يمكن تعديل حساب المالك" }, 400);
 
     if (method === "PUT") {
+      await ensureD1AdminApprovalColumn(env);
       const existing = await env.DB.prepare("SELECT * FROM admin_users WHERE id = ?1 LIMIT 1").bind(id).first();
       if (!existing) return jsonResponse({ error: "المشرف غير موجود" }, 404);
       const cur = mapAdmin(existing, true);
@@ -721,24 +952,36 @@ async function handleApi(request, env, url) {
       const displayName = body.displayName !== undefined ? String(body.displayName).trim() || cur.username : cur.displayName;
       let passwordHash = cur.passwordHash;
       if (body.password && String(body.password).trim()) {
-        if (String(body.password).length < 6) {
-          return jsonResponse({ error: "كلمة المرور يجب أن تكون 6 خانات على الأقل" }, 400);
+        if (String(body.password).length < 8) {
+          return jsonResponse({ error: "كلمة المرور يجب أن تكون 8 خانات على الأقل" }, 400);
         }
         passwordHash = hashPassword(String(body.password));
       }
       const permissions = body.permissions !== undefined ? normalizePermissions(body.permissions) : cur.permissions;
-      const isActive = body.isActive !== undefined ? Boolean(body.isActive) : cur.isActive;
+      const approvalStatus =
+        body.approvalStatus === "pending" ||
+        body.approvalStatus === "approved" ||
+        body.approvalStatus === "rejected"
+          ? body.approvalStatus
+          : cur.approvalStatus || "approved";
+      const isActive =
+        approvalStatus === "approved"
+          ? body.isActive !== undefined
+            ? Boolean(body.isActive)
+            : true
+          : false;
 
       await env.DB.prepare(
-        `UPDATE admin_users SET display_name = ?1, password_hash = ?2, permissions = ?3, is_active = ?4 WHERE id = ?5`
+        `UPDATE admin_users SET display_name = ?1, password_hash = ?2, permissions = ?3, is_active = ?4, approval_status = ?5 WHERE id = ?6`
       )
-        .bind(displayName, passwordHash, JSON.stringify(permissions), isActive ? 1 : 0, id)
+        .bind(displayName, passwordHash, JSON.stringify(permissions), isActive ? 1 : 0, approvalStatus, id)
         .run();
       return jsonResponse({
         id: cur.id,
         username: cur.username,
         displayName,
         role: cur.role,
+        approvalStatus,
         permissions,
         isActive,
         createdAt: cur.createdAt,

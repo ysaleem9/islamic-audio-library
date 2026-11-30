@@ -1,22 +1,30 @@
 import { NextResponse } from "next/server";
-import { authenticateAdminUser, setAdminSessionCookie } from "@/lib/auth";
+import { authenticateAdminUserDetailed, setAdminSessionCookie } from "@/lib/auth";
+import { isValidAdminEmail } from "@/lib/store";
 
 export async function POST(request: Request) {
   try {
-    const body = (await request.json()) as { username?: string; password?: string };
-    const username = (body.username || "").trim();
+    const body = (await request.json()) as { username?: string; email?: string; password?: string };
+    const username = (body.email || body.username || "").trim().toLowerCase();
     const password = body.password || "";
 
-    const adminUser = await authenticateAdminUser(username, password);
-    if (!adminUser) {
+    if (!isValidAdminEmail(username) || !password) {
       return NextResponse.json(
-        { error: "اسم المستخدم أو كلمة المرور غير صحيحة أو الحساب موقوف" },
+        { error: "يرجى إدخال بريد إلكتروني صالح وكلمة المرور" },
+        { status: 400 }
+      );
+    }
+
+    const authResult = await authenticateAdminUserDetailed(username, password);
+    if (!authResult.user) {
+      return NextResponse.json(
+        { error: authResult.error || "البريد الإلكتروني أو كلمة المرور غير صحيحة" },
         { status: 401 }
       );
     }
 
-    await setAdminSessionCookie({ id: adminUser.id, username: adminUser.username });
-    return NextResponse.json({ ok: true, user: adminUser });
+    await setAdminSessionCookie({ id: authResult.user.id, username: authResult.user.username });
+    return NextResponse.json({ ok: true, user: authResult.user });
   } catch {
     return NextResponse.json({ error: "حدث خطأ أثناء تسجيل الدخول" }, { status: 400 });
   }

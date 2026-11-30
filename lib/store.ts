@@ -351,6 +351,32 @@ function parseMindMapImages(val: unknown): MindMapImage[] {
   return normalizeMindMapImages(val);
 }
 
+let d1LessonAuditEnsured = false;
+async function ensureD1LessonAuditColumns(): Promise<void> {
+  if (d1LessonAuditEnsured || !isD1Configured()) return;
+  for (const col of ["added_by_id", "added_by_name", "added_by_email"]) {
+    try {
+      await queryCloudflareD1(`ALTER TABLE lessons ADD COLUMN ${col} TEXT`);
+    } catch {
+      // Column already exists
+    }
+  }
+  d1LessonAuditEnsured = true;
+}
+
+let d1AdminApprovalEnsured = false;
+async function ensureD1AdminApprovalColumn(): Promise<void> {
+  if (d1AdminApprovalEnsured || !isD1Configured()) return;
+  try {
+    await queryCloudflareD1(
+      "ALTER TABLE admin_users ADD COLUMN approval_status TEXT NOT NULL DEFAULT 'approved'"
+    );
+  } catch {
+    // Column already exists
+  }
+  d1AdminApprovalEnsured = true;
+}
+
 function mapSupabaseLesson(row: Record<string, unknown>): Lesson {
   return {
     id: String(row.id),
@@ -367,6 +393,9 @@ function mapSupabaseLesson(row: Record<string, unknown>): Lesson {
     playsCount: Number(row.plays_count ?? 0),
     isFeatured: Boolean(row.is_featured),
     mindMapImages: parseMindMapImages(row.mind_map_images),
+    addedById: row.added_by_id ? String(row.added_by_id) : null,
+    addedByName: row.added_by_name ? String(row.added_by_name) : null,
+    addedByEmail: row.added_by_email ? String(row.added_by_email) : null,
     createdAt: String(row.created_at ?? new Date().toISOString()),
   };
 }
@@ -751,6 +780,9 @@ export async function createLesson(input: {
   publishedAt?: string;
   isFeatured?: boolean;
   mindMapImages?: (string | MindMapImage)[];
+  addedById?: string | null;
+  addedByName?: string | null;
+  addedByEmail?: string | null;
 }): Promise<Lesson> {
   const id = `les-${crypto.randomBytes(5).toString("hex")}`;
   const today = new Date().toISOString().slice(0, 10);
@@ -772,13 +804,17 @@ export async function createLesson(input: {
     playsCount: 0,
     isFeatured: Boolean(input.isFeatured),
     mindMapImages: parseMindMapImages(input.mindMapImages),
+    addedById: input.addedById ?? null,
+    addedByName: input.addedByName ?? null,
+    addedByEmail: input.addedByEmail ?? null,
     createdAt: new Date().toISOString(),
   };
 
   if (isD1Configured()) {
+    await ensureD1LessonAuditColumns();
     await queryCloudflareD1(
-      `INSERT INTO lessons (id, title, series_id, episode_number, category, description, notes, audio_url, archive_identifier, duration_seconds, published_at, plays_count, is_featured, mind_map_images, created_at)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 0, ?12, ?13, ?14)`,
+      `INSERT INTO lessons (id, title, series_id, episode_number, category, description, notes, audio_url, archive_identifier, duration_seconds, published_at, plays_count, is_featured, mind_map_images, added_by_id, added_by_name, added_by_email, created_at)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 0, ?12, ?13, ?14, ?15, ?16, ?17)`,
       [
         item.id,
         item.title,
@@ -793,6 +829,9 @@ export async function createLesson(input: {
         item.publishedAt,
         item.isFeatured ? 1 : 0,
         JSON.stringify(item.mindMapImages || []),
+        item.addedById,
+        item.addedByName,
+        item.addedByEmail,
         item.createdAt,
       ]
     );
@@ -1006,12 +1045,20 @@ function mapSupabaseAdmin(row: Record<string, unknown>): AdminUserRecord {
       rawPerms = [];
     }
   }
+  const rawStatus = String(row.approval_status ?? "approved");
+  const approvalStatus: "pending" | "approved" | "rejected" =
+    role === "owner"
+      ? "approved"
+      : rawStatus === "pending" || rawStatus === "rejected"
+        ? rawStatus
+        : "approved";
   return {
     id: String(row.id),
     username: String(row.username),
     displayName: String(row.display_name ?? row.username),
     passwordHash: String(row.password_hash ?? ""),
     role,
+    approvalStatus,
     permissions:
       role === "owner" ? [...ALL_ADMIN_PERMISSIONS] : normalizePermissions(rawPerms),
     isActive: row.is_active !== false && row.is_active !== 0,
@@ -1117,6 +1164,95 @@ export async function touchAdminActivity(id: string): Promise<void> {
   await supabase.from("admin_users").update({ last_active_at: now }).eq("id", id);
 }
 
+export const ADMIN_EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+export function isValidAdminEmail(value: string): boolean {
+  return ADMIN_EMAIL_REGEX.test(value.trim().toLowerCase());
+}
+
+export async function setupOwnerAccount(input: {
+  email: string;
+  password: string;
+  displayName?: string;
+}): Promise<AdminUser> {
+  const email = input.email.trim().toLowerCase();
+  if (!isValidAdminEmail(email)) {
+    throw new Error("يرجى إدخال بريد إلكتروني صالح");
+  }
+  if (!input.password || input.password.length < 8) {
+    throw new Error("كلمة المرور يجب أن تكون 8 خانات على الأقل");
+  }
+
+  const existingOwner = await getAdminUserById("owner");
+  if (existingOwner) {
+    throw new Error("تم إعداد كلمة مرور المدير الرئيسي مسبقاً");
+  }
+  const existingByEmail = await getAdminUserByUsername(email);
+  if (existingByEmail) {
+    throw new Error("هذا البريد الإلكتروني مسجل بالفعل");
+  }
+
+  const record: AdminUserRecord = {
+    id: "owner",
+    username: email,
+    displayName: (input.displayName || "").trim() || "المدير العام (المالك)",
+    passwordHash: hashPassword(input.password),
+    role: "owner",
+    permissions: [...ALL_ADMIN_PERMISSIONS],
+    isActive: true,
+    createdAt: new Date().toISOString(),
+    lastActiveAt: new Date().toISOString(),
+  };
+
+  if (isD1Configured()) {
+    await queryCloudflareD1(
+      `INSERT INTO admin_users (id, username, display_name, password_hash, role, permissions, is_active, created_at, last_active_at)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?8)`,
+      [
+        record.id,
+        record.username,
+        record.displayName,
+        record.passwordHash,
+        record.role,
+        JSON.stringify(record.permissions),
+        record.createdAt,
+        record.lastActiveAt,
+      ]
+    );
+    return toPublicAdminUser(record);
+  }
+
+  if (!isSupabaseConfigured()) {
+    return withLocalDbLock(async () => {
+      const db = await readLocalDb();
+      db.admins = db.admins || [];
+      if (db.admins.some((a) => a.id === "owner" || a.username.toLowerCase() === email)) {
+        throw new Error("تم إعداد كلمة مرور المدير الرئيسي مسبقاً");
+      }
+      db.admins.unshift(record);
+      await writeLocalDb(db);
+      return toPublicAdminUser(record);
+    });
+  }
+
+  const supabase = getSupabase();
+  const { data, error } = await supabase
+    .from("admin_users")
+    .insert({
+      id: record.id,
+      username: record.username,
+      display_name: record.displayName,
+      password_hash: record.passwordHash,
+      role: record.role,
+      permissions: record.permissions,
+      is_active: record.isActive,
+    })
+    .select("*")
+    .single();
+  if (error) throw new Error(error.message);
+  return toPublicAdminUser(mapSupabaseAdmin(data));
+}
+
 export async function createAdminUser(input: {
   username: string;
   displayName: string;
@@ -1124,13 +1260,11 @@ export async function createAdminUser(input: {
   permissions: AdminPermission[];
 }): Promise<AdminUser> {
   const username = input.username.trim().toLowerCase();
-  if (!/^[a-z0-9_.-]{3,32}$/.test(username)) {
-    throw new Error(
-      "اسم المستخدم يجب أن يتكون من 3 إلى 32 حرفاً إنجليزياً أو رقماً (بدون مسافات)"
-    );
+  if (!isValidAdminEmail(username)) {
+    throw new Error("يرجى إدخال بريد إلكتروني صالح كاسم مستخدم للمشرف");
   }
-  if (!input.password || input.password.length < 6) {
-    throw new Error("كلمة المرور يجب أن تكون 6 خانات على الأقل");
+  if (!input.password || input.password.length < 8) {
+    throw new Error("كلمة المرور يجب أن تكون 8 خانات على الأقل");
   }
 
   const existing = await getAdminUserByUsername(username);
@@ -1197,6 +1331,81 @@ export async function createAdminUser(input: {
   return toPublicAdminUser(mapSupabaseAdmin(data));
 }
 
+export async function registerSubAdmin(input: {
+  email: string;
+  displayName: string;
+  password: string;
+}): Promise<AdminUser> {
+  const username = input.email.trim().toLowerCase();
+  if (!isValidAdminEmail(username)) {
+    throw new Error("يرجى إدخال بريد إلكتروني صالح");
+  }
+  const displayName = input.displayName.trim();
+  if (!displayName || displayName.length < 2) {
+    throw new Error("يرجى إدخال الاسم الكامل");
+  }
+  if (!input.password || input.password.length < 8) {
+    throw new Error("كلمة المرور يجب أن تكون 8 خانات على الأقل");
+  }
+
+  const existing = await getAdminUserByUsername(username);
+  if (existing) {
+    throw new Error("هذا البريد الإلكتروني مسجل مسبقاً");
+  }
+
+  const record: AdminUserRecord = {
+    id: `adm-${crypto.randomBytes(5).toString("hex")}`,
+    username,
+    displayName,
+    passwordHash: hashPassword(input.password),
+    role: "admin",
+    approvalStatus: "pending",
+    permissions: [],
+    isActive: false,
+    createdAt: new Date().toISOString(),
+  };
+
+  if (isD1Configured()) {
+    await ensureD1AdminApprovalColumn();
+    await queryCloudflareD1(
+      `INSERT INTO admin_users (id, username, display_name, password_hash, role, approval_status, permissions, is_active, created_at)
+       VALUES (?1, ?2, ?3, ?4, 'admin', 'pending', '[]', 0, ?5)`,
+      [record.id, record.username, record.displayName, record.passwordHash, record.createdAt]
+    );
+    return toPublicAdminUser(record);
+  }
+
+  if (!isSupabaseConfigured()) {
+    return withLocalDbLock(async () => {
+      const db = await readLocalDb();
+      db.admins = db.admins || [];
+      if (db.admins.some((a) => a.username.toLowerCase() === username)) {
+        throw new Error("هذا البريد الإلكتروني مسجل مسبقاً");
+      }
+      db.admins.push(record);
+      await writeLocalDb(db);
+      return toPublicAdminUser(record);
+    });
+  }
+
+  const supabase = getSupabase();
+  const { data, error } = await supabase
+    .from("admin_users")
+    .insert({
+      id: record.id,
+      username: record.username,
+      display_name: record.displayName,
+      password_hash: record.passwordHash,
+      role: record.role,
+      permissions: record.permissions,
+      is_active: false,
+    })
+    .select("*")
+    .single();
+  if (error) throw new Error(error.message);
+  return toPublicAdminUser(mapSupabaseAdmin(data));
+}
+
 export async function updateAdminUser(
   id: string,
   input: {
@@ -1204,9 +1413,11 @@ export async function updateAdminUser(
     password?: string;
     permissions?: AdminPermission[];
     isActive?: boolean;
+    approvalStatus?: "pending" | "approved" | "rejected";
   }
 ): Promise<AdminUser | null> {
   if (isD1Configured()) {
+    await ensureD1AdminApprovalColumn();
     const existing = await getAdminUserById(id);
     if (!existing) return null;
     const displayName =
@@ -1215,8 +1426,8 @@ export async function updateAdminUser(
         : existing.displayName;
     let passwordHash = existing.passwordHash;
     if (input.password && input.password.trim()) {
-      if (input.password.length < 6) {
-        throw new Error("كلمة المرور يجب أن تكون 6 خانات على الأقل");
+      if (input.password.length < 8) {
+        throw new Error("كلمة المرور يجب أن تكون 8 خانات على الأقل");
       }
       passwordHash = hashPassword(input.password);
     }
@@ -1224,19 +1435,28 @@ export async function updateAdminUser(
       input.permissions !== undefined && existing.role !== "owner"
         ? normalizePermissions(input.permissions)
         : existing.permissions;
+    const approvalStatus =
+      input.approvalStatus !== undefined && existing.role !== "owner"
+        ? input.approvalStatus
+        : existing.approvalStatus || "approved";
     const isActive =
-      input.isActive !== undefined && existing.role !== "owner"
-        ? Boolean(input.isActive)
-        : existing.isActive;
+      existing.role === "owner"
+        ? true
+        : approvalStatus === "approved"
+          ? input.isActive !== undefined
+            ? Boolean(input.isActive)
+            : true
+          : false;
 
     await queryCloudflareD1(
-      `UPDATE admin_users SET display_name = ?1, password_hash = ?2, permissions = ?3, is_active = ?4 WHERE id = ?5`,
-      [displayName, passwordHash, JSON.stringify(permissions), isActive ? 1 : 0, id]
+      `UPDATE admin_users SET display_name = ?1, password_hash = ?2, permissions = ?3, is_active = ?4, approval_status = ?5 WHERE id = ?6`,
+      [displayName, passwordHash, JSON.stringify(permissions), isActive ? 1 : 0, approvalStatus, id]
     );
     return {
       ...toPublicAdminUser(existing),
       displayName,
       permissions,
+      approvalStatus,
       isActive,
     };
   }
@@ -1253,15 +1473,22 @@ export async function updateAdminUser(
         current.displayName = input.displayName.trim() || current.username;
       }
       if (input.password && input.password.trim()) {
-        if (input.password.length < 6) {
-          throw new Error("كلمة المرور يجب أن تكون 6 خانات على الأقل");
+        if (input.password.length < 8) {
+          throw new Error("كلمة المرور يجب أن تكون 8 خانات على الأقل");
         }
         current.passwordHash = hashPassword(input.password);
       }
       if (input.permissions !== undefined && current.role !== "owner") {
         current.permissions = normalizePermissions(input.permissions);
       }
-      if (input.isActive !== undefined && current.role !== "owner") {
+      if (input.approvalStatus !== undefined && current.role !== "owner") {
+        current.approvalStatus = input.approvalStatus;
+        if (input.approvalStatus === "approved") {
+          current.isActive = input.isActive !== undefined ? Boolean(input.isActive) : true;
+        } else {
+          current.isActive = false;
+        }
+      } else if (input.isActive !== undefined && current.role !== "owner") {
         current.isActive = Boolean(input.isActive);
       }
       await writeLocalDb(db);

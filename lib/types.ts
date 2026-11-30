@@ -96,6 +96,9 @@ export interface Lesson {
   playsCount: number;
   isFeatured: boolean;
   mindMapImages?: MindMapImage[];
+  addedById?: string | null;
+  addedByName?: string | null;
+  addedByEmail?: string | null;
   createdAt: string;
 }
 
@@ -140,11 +143,14 @@ export const ADMIN_PERMISSION_LABELS: Record<
   },
 };
 
+export type AdminApprovalStatus = "pending" | "approved" | "rejected";
+
 export interface AdminUser {
   id: string;
   username: string;
   displayName: string;
   role: "owner" | "admin";
+  approvalStatus?: AdminApprovalStatus;
   permissions: AdminPermission[];
   isActive: boolean;
   createdAt: string;

@@ -32,6 +32,7 @@ export async function PUT(
       password?: string;
       permissions?: AdminPermission[];
       isActive?: boolean;
+      approvalStatus?: "pending" | "approved" | "rejected";
     };
 
     // Prevent an admin from deactivating their own currently logged-in account
