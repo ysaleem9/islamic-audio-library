@@ -31,6 +31,18 @@ export const metadata: Metadata = {
   alternates: {
     canonical: "https://www.fatimahijazi.com/",
   },
+  manifest: "/site.webmanifest",
+  icons: {
+    icon: [
+      { url: "/favicon.ico", sizes: "any" },
+      { url: "/favicon-48x48.png", sizes: "48x48", type: "image/png" },
+      { url: "/favicon-96x96.png", sizes: "96x96", type: "image/png" },
+      { url: "/icon-192x192.png", sizes: "192x192", type: "image/png" },
+      { url: "/icon-512x512.png", sizes: "512x512", type: "image/png" },
+    ],
+    shortcut: ["/favicon.ico"],
+    apple: [{ url: "/apple-touch-icon.png", sizes: "180x180", type: "image/png" }],
+  },
   robots: {
     index: true,
     follow: true,
@@ -85,7 +97,19 @@ const SITE_JSON_LD = {
       description:
         "الموقع الرسمي والمكتبة الصوتية للأستاذة فاطمة حجازي في تفسير القرآن الكريم والعلوم الشرعية.",
       inLanguage: "ar",
-      publisher: { "@id": "https://www.fatimahijazi.com/#person" },
+      publisher: { "@id": "https://www.fatimahijazi.com/#organization" },
+    },
+    {
+      "@type": "Organization",
+      "@id": "https://www.fatimahijazi.com/#organization",
+      name: "منصة أنزله بعلمه — الأستاذة فاطمة حجازي",
+      url: "https://www.fatimahijazi.com/",
+      logo: {
+        "@type": "ImageObject",
+        url: "https://www.fatimahijazi.com/icon-512x512.png",
+        width: 512,
+        height: 512,
+      },
     },
     {
       "@type": "Person",
