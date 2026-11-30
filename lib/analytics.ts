@@ -8,6 +8,7 @@ export interface SiteVisitRecord {
   country: string;
   source: string;
   device: "mobile" | "desktop";
+  isBot?: boolean;
   visitedAt: string;
 }
 
@@ -21,15 +22,21 @@ export interface AnalyticsSummary {
   last30DaysViews: number;
   allTimeVisitors: number;
   allTimeViews: number;
+  botHitsToday: number;
+  botHitsLast7Days: number;
+  botHitsLast30Days: number;
+  botHitsAllTime: number;
   totalLessons: number;
   totalSeries: number;
   totalPlays: number;
+  totalDownloads: number;
   dailyTrend: Array<{ date: string; visitors: number; views: number }>;
   sources: Array<{ name: string; count: number; pct: number }>;
   countries: Array<{ code: string; name: string; count: number; pct: number }>;
   devices: { mobile: number; desktop: number; mobilePct: number; desktopPct: number };
   topPages: Array<{ path: string; label: string; views: number; visitors: number }>;
   topLessons: Array<{ id: string; title: string; category: string; playsCount: number }>;
+  topDownloadedLessons: Array<{ id: string; title: string; category: string; downloadsCount: number }>;
   generatedAt: string;
 }
 
@@ -145,6 +152,11 @@ export function buildAnalyticsSummary(
   let todayViews = 0;
   let last7DaysViews = 0;
   let last30DaysViews = 0;
+  let botHitsToday = 0;
+  let botHitsLast7Days = 0;
+  let botHitsLast30Days = 0;
+  let botHitsAllTime = 0;
+  let allTimeHumanViews = 0;
 
   const dailyMap = new Map<string, { visitors: Set<string>; views: number }>();
   for (let i = 13; i >= 0; i--) {
@@ -162,6 +174,16 @@ export function buildAnalyticsSummary(
     const ts = new Date(v.visitedAt).getTime();
     if (Number.isNaN(ts)) continue;
     const dayStr = v.visitedAt.slice(0, 10);
+
+    if (v.isBot) {
+      botHitsAllTime += 1;
+      if (dayStr === todayStr) botHitsToday += 1;
+      if (ts >= sevenDaysAgo) botHitsLast7Days += 1;
+      if (ts >= thirtyDaysAgo) botHitsLast30Days += 1;
+      continue;
+    }
+
+    allTimeHumanViews += 1;
     allSet.add(v.visitorId);
 
     if (ts >= fiveMinAgo) activeSet.add(v.visitorId);
@@ -247,6 +269,7 @@ export function buildAnalyticsSummary(
     }));
 
   const totalPlays = lessons.reduce((sum, l) => sum + (l.playsCount || 0), 0);
+  const totalDownloads = lessons.reduce((sum, l) => sum + (l.downloadsCount || 0), 0);
   const topLessons = [...lessons]
     .filter((l) => (l.playsCount || 0) > 0)
     .sort((a, b) => (b.playsCount || 0) - (a.playsCount || 0))
@@ -256,6 +279,16 @@ export function buildAnalyticsSummary(
       title: l.title,
       category: l.category,
       playsCount: l.playsCount || 0,
+    }));
+  const topDownloadedLessons = [...lessons]
+    .filter((l) => (l.downloadsCount || 0) > 0)
+    .sort((a, b) => (b.downloadsCount || 0) - (a.downloadsCount || 0))
+    .slice(0, 8)
+    .map((l) => ({
+      id: l.id,
+      title: l.title,
+      category: l.category,
+      downloadsCount: l.downloadsCount || 0,
     }));
 
   const deviceTotal = Math.max(1, mobileCount + desktopCount);
@@ -269,10 +302,15 @@ export function buildAnalyticsSummary(
     last30DaysVisitors: last30Set.size,
     last30DaysViews,
     allTimeVisitors: allSet.size,
-    allTimeViews: visits.length,
+    allTimeViews: allTimeHumanViews,
+    botHitsToday,
+    botHitsLast7Days,
+    botHitsLast30Days,
+    botHitsAllTime,
     totalLessons: lessons.length,
     totalSeries: series.length,
     totalPlays,
+    totalDownloads,
     dailyTrend: Array.from(dailyMap.entries()).map(([date, info]) => ({
       date,
       visitors: info.visitors.size,
@@ -288,6 +326,7 @@ export function buildAnalyticsSummary(
     },
     topPages,
     topLessons,
+    topDownloadedLessons,
     generatedAt: new Date().toISOString(),
   };
 }

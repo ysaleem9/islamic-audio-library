@@ -288,6 +288,12 @@ export function AudioPlayerBar() {
               download
               target="_blank"
               rel="noreferrer"
+              onClick={() => {
+                void fetch(`/api/lessons/${encodeURIComponent(currentLesson.id)}/download`, {
+                  method: "POST",
+                  keepalive: true,
+                }).catch(() => undefined);
+              }}
               title="تحميل الملف الصوتي MP3"
               className="p-2 rounded-xl border border-[#EAD5E1] text-[#8E3A7A] hover:bg-[#FAF3F6] transition-colors"
             >

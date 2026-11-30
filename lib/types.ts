@@ -94,6 +94,7 @@ export interface Lesson {
   durationSeconds: number;
   publishedAt: string;
   playsCount: number;
+  downloadsCount?: number;
   isFeatured: boolean;
   mindMapImages?: MindMapImage[];
   addedById?: string | null;

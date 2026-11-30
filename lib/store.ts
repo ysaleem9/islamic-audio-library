@@ -391,6 +391,7 @@ function mapSupabaseLesson(row: Record<string, unknown>): Lesson {
     durationSeconds: Number(row.duration_seconds ?? 0),
     publishedAt: String(row.published_at ?? ""),
     playsCount: Number(row.plays_count ?? 0),
+    downloadsCount: Number(row.downloads_count ?? 0),
     isFeatured: Boolean(row.is_featured),
     mindMapImages: parseMindMapImages(row.mind_map_images),
     addedById: row.added_by_id ? String(row.added_by_id) : null,
@@ -992,6 +993,35 @@ export async function deleteLesson(id: string): Promise<boolean> {
   const { error } = await supabase.from("lessons").delete().eq("id", id);
   if (error) throw new Error(error.message);
   return true;
+}
+
+export async function incrementLessonDownload(id: string): Promise<void> {
+  if (isD1Configured()) {
+    try {
+      await queryCloudflareD1(
+        "ALTER TABLE lessons ADD COLUMN downloads_count INTEGER NOT NULL DEFAULT 0"
+      );
+    } catch {
+      // Already exists
+    }
+    await queryCloudflareD1(
+      "UPDATE lessons SET downloads_count = COALESCE(downloads_count, 0) + 1 WHERE id = ?1",
+      [id]
+    );
+    return;
+  }
+
+  if (!isSupabaseConfigured()) {
+    await withLocalDbLock(async () => {
+      const db = await readLocalDb();
+      const target = db.lessons.find((l) => l.id === id);
+      if (target) {
+        target.downloadsCount = (target.downloadsCount || 0) + 1;
+        await writeLocalDb(db);
+      }
+    });
+    return;
+  }
 }
 
 export async function incrementLessonPlay(id: string): Promise<void> {

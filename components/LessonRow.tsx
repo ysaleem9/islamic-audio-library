@@ -181,6 +181,12 @@ export function LessonRow({ lesson, series, queue, showEpisodeBadge, showDate }:
                   download
                   target="_blank"
                   rel="noreferrer"
+                  onClick={() => {
+                    void fetch(`/api/lessons/${encodeURIComponent(lesson.id)}/download`, {
+                      method: "POST",
+                      keepalive: true,
+                    }).catch(() => undefined);
+                  }}
                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[#6E4E65] hover:text-[#8E3A7A] hover:bg-[#FAF3F6] transition-colors"
                   title="تحميل مباشر بصيغة MP3"
                 >

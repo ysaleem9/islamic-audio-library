@@ -265,6 +265,7 @@ function mapLesson(row) {
     durationSeconds: Number(row.duration_seconds ?? 0),
     publishedAt: String(row.published_at ?? ""),
     playsCount: Number(row.plays_count ?? 0),
+    downloadsCount: Number(row.downloads_count ?? 0),
     isFeatured: Boolean(row.is_featured),
     mindMapImages: parseMindMapImages(row.mind_map_images),
     addedById: row.added_by_id ? String(row.added_by_id) : null,
@@ -717,6 +718,18 @@ async function handleApi(request, env, url) {
   if (playMatch && method === "POST") {
     const id = decodeURIComponent(playMatch[1]);
     await env.DB.prepare("UPDATE lessons SET plays_count = COALESCE(plays_count, 0) + 1 WHERE id = ?1").bind(id).run();
+    return jsonResponse({ ok: true });
+  }
+
+  const downloadMatch = path.match(/^\/api\/lessons\/([^/]+)\/download$/);
+  if (downloadMatch && method === "POST") {
+    const id = decodeURIComponent(downloadMatch[1]);
+    try {
+      await env.DB.prepare("ALTER TABLE lessons ADD COLUMN downloads_count INTEGER NOT NULL DEFAULT 0").run();
+    } catch {
+      // Column already exists
+    }
+    await env.DB.prepare("UPDATE lessons SET downloads_count = COALESCE(downloads_count, 0) + 1 WHERE id = ?1").bind(id).run();
     return jsonResponse({ ok: true });
   }
 
@@ -1212,9 +1225,17 @@ async function ensureD1SiteVisitsTable(env) {
       country TEXT NOT NULL DEFAULT 'UNKNOWN',
       source TEXT NOT NULL DEFAULT 'دخول مباشر',
       device TEXT NOT NULL DEFAULT 'desktop',
+      is_bot INTEGER NOT NULL DEFAULT 0,
       visited_at TEXT NOT NULL
     )`
   ).run();
+  try {
+    await env.DB.prepare(
+      "ALTER TABLE site_visits ADD COLUMN is_bot INTEGER NOT NULL DEFAULT 0"
+    ).run();
+  } catch {
+    // Already exists
+  }
   await env.DB.prepare(
     "CREATE INDEX IF NOT EXISTS idx_site_visits_at ON site_visits (visited_at)"
   ).run();
@@ -1299,14 +1320,17 @@ function classifyReferrerSource(referrer) {
     const todayStr = new Date(now).toISOString().slice(0, 10);
     const sevenDaysAgo = now - 7 * 24 * 60 * 60 * 1000;
 
-    const [recentRes, allTimeRow, data] = await Promise.all([
+    const [recentRes, allTimeRow, botAllTimeRow, data] = await Promise.all([
       env.DB.prepare(
-        "SELECT visitor_id, path, country, source, device, visited_at FROM site_visits WHERE visited_at >= ?1 ORDER BY visited_at ASC"
+        "SELECT visitor_id, path, country, source, device, COALESCE(is_bot, 0) as is_bot, visited_at FROM site_visits WHERE visited_at >= ?1 ORDER BY visited_at ASC"
       )
         .bind(thirtyDaysAgoIso)
         .all(),
       env.DB.prepare(
-        "SELECT COUNT(*) as total_views, COUNT(DISTINCT visitor_id) as total_visitors FROM site_visits"
+        "SELECT COUNT(*) as total_views, COUNT(DISTINCT visitor_id) as total_visitors FROM site_visits WHERE COALESCE(is_bot, 0) = 0"
+      ).first(),
+      env.DB.prepare(
+        "SELECT COUNT(*) as total_bots FROM site_visits WHERE COALESCE(is_bot, 0) = 1"
       ).first(),
       getAllData(env),
     ]);
@@ -1319,6 +1343,9 @@ function classifyReferrerSource(referrer) {
     let todayViews = 0;
     let last7DaysViews = 0;
     let last30DaysViews = 0;
+    let botHitsToday = 0;
+    let botHitsLast7Days = 0;
+    let botHitsLast30Days = 0;
 
     const dailyMap = new Map();
     for (let i = 13; i >= 0; i--) {
@@ -1338,6 +1365,13 @@ function classifyReferrerSource(referrer) {
       if (Number.isNaN(ts)) continue;
       const vid = String(r.visitor_id || "");
       const dayStr = visitedAt.slice(0, 10);
+
+      if (Number(r.is_bot || 0) === 1) {
+        botHitsLast30Days += 1;
+        if (dayStr === todayStr) botHitsToday += 1;
+        if (ts >= sevenDaysAgo) botHitsLast7Days += 1;
+        continue;
+      }
 
       last30DaysViews += 1;
       last30Set.add(vid);
@@ -1415,6 +1449,7 @@ function classifyReferrerSource(referrer) {
       }));
 
     const totalPlays = data.lessons.reduce((sum, l) => sum + (l.playsCount || 0), 0);
+    const totalDownloads = data.lessons.reduce((sum, l) => sum + (l.downloadsCount || 0), 0);
     const topLessons = [...data.lessons]
       .filter((l) => (l.playsCount || 0) > 0)
       .sort((a, b) => (b.playsCount || 0) - (a.playsCount || 0))
@@ -1424,6 +1459,16 @@ function classifyReferrerSource(referrer) {
         title: l.title,
         category: l.category,
         playsCount: l.playsCount || 0,
+      }));
+    const topDownloadedLessons = [...data.lessons]
+      .filter((l) => (l.downloadsCount || 0) > 0)
+      .sort((a, b) => (b.downloadsCount || 0) - (a.downloadsCount || 0))
+      .slice(0, 8)
+      .map((l) => ({
+        id: l.id,
+        title: l.title,
+        category: l.category,
+        downloadsCount: l.downloadsCount || 0,
       }));
 
     const devTotal = Math.max(1, mobileCount + desktopCount);
@@ -1438,9 +1483,14 @@ function classifyReferrerSource(referrer) {
       last30DaysViews,
       allTimeVisitors: Number(allTimeRow?.total_visitors || 0),
       allTimeViews: Number(allTimeRow?.total_views || 0),
+      botHitsToday,
+      botHitsLast7Days,
+      botHitsLast30Days,
+      botHitsAllTime: Number(botAllTimeRow?.total_bots || 0),
       totalLessons: data.lessons.length,
       totalSeries: data.series.length,
       totalPlays,
+      totalDownloads,
       dailyTrend: Array.from(dailyMap.entries()).map(([date, info]) => ({
         date,
         visitors: info.visitors.size,
@@ -1456,6 +1506,7 @@ function classifyReferrerSource(referrer) {
       },
       topPages,
       topLessons,
+      topDownloadedLessons,
       generatedAt: new Date().toISOString(),
     });
   }
@@ -1713,8 +1764,51 @@ function withSecurityHeaders(res) {
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
 }
 
+async function logBotPageHit(request, env, pathname) {
+  try {
+    const ua = request.headers.get("User-Agent") || "";
+    if (!/bot|crawler|spider|slurp|mediapartners|facebookexternalhit|whatsapp|telegrambot|curl|wget|python|headless|lighthouse/i.test(ua)) {
+      return;
+    }
+    await env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS site_visits (
+        id TEXT PRIMARY KEY,
+        visitor_id TEXT NOT NULL,
+        path TEXT NOT NULL,
+        country TEXT NOT NULL DEFAULT 'UNKNOWN',
+        source TEXT NOT NULL DEFAULT 'دخول مباشر',
+        device TEXT NOT NULL DEFAULT 'desktop',
+        is_bot INTEGER NOT NULL DEFAULT 0,
+        visited_at TEXT NOT NULL
+      )`
+    ).run();
+    const id = `bot-${crypto.randomBytes(6).toString("hex")}`;
+    const country = String((request.cf && request.cf.country) || "UNKNOWN").toUpperCase().slice(0, 10);
+    await env.DB.prepare(
+      `INSERT INTO site_visits (id, visitor_id, path, country, source, device, is_bot, visited_at)
+       VALUES (?1, 'bot', ?2, ?3, 'عناكب وبوتات', 'desktop', 1, ?4)`
+    )
+      .bind(id, pathname.slice(0, 200), country, new Date().toISOString())
+      .run();
+  } catch {
+    // Non-blocking best-effort bot counter
+  }
+}
+
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    if (
+      request.method === "GET" &&
+      !url.pathname.startsWith("/api/") &&
+      !url.pathname.startsWith("/_next/") &&
+      !url.pathname.startsWith("/admin") &&
+      !/\.(ico|png|jpg|jpeg|webp|svg|css|js|txt|xml|json|webmanifest|mp3|wav)$/i.test(url.pathname)
+    ) {
+      if (ctx && typeof ctx.waitUntil === "function") {
+        ctx.waitUntil(logBotPageHit(request, env, url.pathname));
+      }
+    }
     const res = await handleRequest(request, env);
     return withSecurityHeaders(res);
   },

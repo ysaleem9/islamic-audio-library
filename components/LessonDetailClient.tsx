@@ -306,6 +306,12 @@ export function LessonDetailClient({
                     download
                     target="_blank"
                     rel="noreferrer"
+                    onClick={() => {
+                      void fetch(`/api/lessons/${encodeURIComponent(lesson.id)}/download`, {
+                        method: "POST",
+                        keepalive: true,
+                      }).catch(() => undefined);
+                    }}
                     className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl border border-[#EAD5E1] bg-[#FAF3F6] hover:bg-white text-xs font-semibold text-[#8E3A7A] transition-colors shadow-2xs"
                   >
                     <Download className="w-3.5 h-3.5 text-[#B8559B]" />
