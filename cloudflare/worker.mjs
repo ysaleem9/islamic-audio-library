@@ -51,6 +51,84 @@ function isValidAdminEmail(value) {
   return ADMIN_EMAIL_REGEX.test(String(value || "").trim().toLowerCase());
 }
 
+let d1RateLimitEnsured = false;
+async function ensureD1RateLimitTable(env) {
+  if (d1RateLimitEnsured) return;
+  await env.DB.prepare(
+    `CREATE TABLE IF NOT EXISTS auth_rate_limits (
+      ip TEXT NOT NULL,
+      endpoint TEXT NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 1,
+      window_start INTEGER NOT NULL,
+      PRIMARY KEY (ip, endpoint)
+    )`
+  ).run();
+  d1RateLimitEnsured = true;
+}
+
+function getClientIp(request) {
+  return String(
+    request.headers.get("CF-Connecting-IP") ||
+      request.headers.get("X-Forwarded-For")?.split(",")[0] ||
+      "unknown"
+  )
+    .trim()
+    .slice(0, 64);
+}
+
+async function checkRateLimit(env, ip, endpoint, maxAttempts, windowMs) {
+  await ensureD1RateLimitTable(env);
+  const now = Date.now();
+  const row = await env.DB.prepare(
+    "SELECT attempts, window_start FROM auth_rate_limits WHERE ip = ?1 AND endpoint = ?2 LIMIT 1"
+  )
+    .bind(ip, endpoint)
+    .first();
+  if (!row) return { blocked: false, remaining: maxAttempts };
+  const windowStart = Number(row.window_start || 0);
+  if (now - windowStart > windowMs) {
+    return { blocked: false, remaining: maxAttempts };
+  }
+  const attempts = Number(row.attempts || 0);
+  if (attempts >= maxAttempts) {
+    const retryAfterSec = Math.max(1, Math.ceil((windowMs - (now - windowStart)) / 1000));
+    return { blocked: true, retryAfterSec };
+  }
+  return { blocked: false, remaining: maxAttempts - attempts };
+}
+
+async function recordRateLimitHit(env, ip, endpoint, windowMs) {
+  await ensureD1RateLimitTable(env);
+  const now = Date.now();
+  const row = await env.DB.prepare(
+    "SELECT attempts, window_start FROM auth_rate_limits WHERE ip = ?1 AND endpoint = ?2 LIMIT 1"
+  )
+    .bind(ip, endpoint)
+    .first();
+  if (!row || now - Number(row.window_start || 0) > windowMs) {
+    await env.DB.prepare(
+      `INSERT INTO auth_rate_limits (ip, endpoint, attempts, window_start)
+       VALUES (?1, ?2, 1, ?3)
+       ON CONFLICT(ip, endpoint) DO UPDATE SET attempts = 1, window_start = ?3`
+    )
+      .bind(ip, endpoint, now)
+      .run();
+  } else {
+    await env.DB.prepare(
+      "UPDATE auth_rate_limits SET attempts = attempts + 1 WHERE ip = ?1 AND endpoint = ?2"
+    )
+      .bind(ip, endpoint)
+      .run();
+  }
+}
+
+async function clearRateLimit(env, ip, endpoint) {
+  await ensureD1RateLimitTable(env);
+  await env.DB.prepare("DELETE FROM auth_rate_limits WHERE ip = ?1 AND endpoint = ?2")
+    .bind(ip, endpoint)
+    .run();
+}
+
 function getAuthSecret(env) {
   return env.AUTH_SECRET || "fatima-hijazi-audio-library-secret-key-2026";
 }
@@ -497,6 +575,16 @@ async function handleApi(request, env, url) {
   }
 
   if (path === "/api/auth/register" && method === "POST") {
+    const clientIp = getClientIp(request);
+    const regLimit = await checkRateLimit(env, clientIp, "register", 5, 60 * 60 * 1000);
+    if (regLimit.blocked) {
+      return jsonResponse(
+        { error: "تم تجاوز الحد المسموح لطلبات التسجيل. يرجى المحاولة لاحقاً." },
+        429,
+        { "Retry-After": String(regLimit.retryAfterSec) }
+      );
+    }
+    await recordRateLimitHit(env, clientIp, "register", 60 * 60 * 1000);
     await ensureD1AdminApprovalColumn(env);
     const body = await request.json();
     const email = String(body.email || "").trim().toLowerCase();
@@ -560,10 +648,25 @@ async function handleApi(request, env, url) {
   }
 
   if (path === "/api/auth/login" && method === "POST") {
+    const clientIp = getClientIp(request);
+    const LOGIN_WINDOW_MS = 10 * 60 * 1000;
+    const loginLimit = await checkRateLimit(env, clientIp, "login", 5, LOGIN_WINDOW_MS);
+    if (loginLimit.blocked) {
+      return jsonResponse(
+        {
+          error:
+            "تم إيقاف محاولات تسجيل الدخول مؤقتاً بسبب تكرار المحاولات الخاطئة. يرجى المحاولة بعد عدة دقائق.",
+        },
+        429,
+        { "Retry-After": String(loginLimit.retryAfterSec) }
+      );
+    }
+
     const body = await request.json();
     const username = String(body.email || body.username || "").trim().toLowerCase();
     const password = String(body.password || "");
     if (!isValidAdminEmail(username) || !password) {
+      await recordRateLimitHit(env, clientIp, "login", LOGIN_WINDOW_MS);
       return jsonResponse({ error: "يرجى إدخال بريد إلكتروني صالح وكلمة المرور" }, 400);
     }
 
@@ -571,11 +674,13 @@ async function handleApi(request, env, url) {
       .bind(username)
       .first();
     if (!row) {
+      await recordRateLimitHit(env, clientIp, "login", LOGIN_WINDOW_MS);
       return jsonResponse({ error: "البريد الإلكتروني أو كلمة المرور غير صحيحة" }, 401);
     }
 
     const rec = mapAdmin(row, true);
     if (!rec.passwordHash || !verifyPasswordHash(password, rec.passwordHash)) {
+      await recordRateLimitHit(env, clientIp, "login", LOGIN_WINDOW_MS);
       return jsonResponse({ error: "البريد الإلكتروني أو كلمة المرور غير صحيحة" }, 401);
     }
     if (rec.role !== "owner") {
@@ -595,6 +700,7 @@ async function handleApi(request, env, url) {
       return jsonResponse({ error: "هذا الحساب موقوف حالياً من قبل المدير الرئيسي." }, 401);
     }
 
+    await clearRateLimit(env, clientIp, "login");
     const now = new Date().toISOString();
     await env.DB.prepare("UPDATE admin_users SET last_active_at = ?1 WHERE id = ?2").bind(now, rec.id).run();
     delete rec.passwordHash;
