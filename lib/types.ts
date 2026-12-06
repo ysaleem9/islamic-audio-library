@@ -37,6 +37,37 @@ export type CoverAccent =
   | "teal"
   | "slate";
 
+export interface PdfAttachment {
+  url: string;
+  title?: string;
+}
+
+export function normalizePdfAttachments(val: unknown): PdfAttachment[] {
+  let arr: unknown[] = [];
+  if (Array.isArray(val)) {
+    arr = val;
+  } else if (typeof val === "string" && val.trim()) {
+    try {
+      const parsed = JSON.parse(val);
+      if (Array.isArray(parsed)) arr = parsed;
+    } catch {
+      return [];
+    }
+  }
+  const result: PdfAttachment[] = [];
+  for (const item of arr) {
+    if (typeof item === "string") {
+      const url = item.trim();
+      if (url) result.push({ url, title: "" });
+    } else if (item && typeof item === "object" && "url" in item) {
+      const url = String((item as { url?: unknown }).url || "").trim();
+      const title = String((item as { title?: unknown }).title || "").trim();
+      if (url) result.push({ url, title });
+    }
+  }
+  return result;
+}
+
 export interface Series {
   id: string;
   title: string;
@@ -47,6 +78,8 @@ export interface Series {
   status: SeriesStatus;
   coverAccent: CoverAccent;
   sortOrder: number;
+  mindMapImages?: MindMapImage[];
+  pdfAttachments?: PdfAttachment[];
   createdAt: string;
 }
 
@@ -97,6 +130,14 @@ export interface Lesson {
   downloadsCount?: number;
   isFeatured: boolean;
   mindMapImages?: MindMapImage[];
+  pdfArUrl?: string | null;
+  pdfEnUrl?: string | null;
+  summaryAr?: string | null;
+  themesAr?: string[];
+  takeawaysAr?: string[];
+  summaryEn?: string | null;
+  themesEn?: string[];
+  takeawaysEn?: string[];
   addedById?: string | null;
   addedByName?: string | null;
   addedByEmail?: string | null;

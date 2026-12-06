@@ -5,6 +5,7 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import {
   ALL_ADMIN_PERMISSIONS,
   normalizeMindMapImages,
+  normalizePdfAttachments,
   type AdminPermission,
   type AdminUser,
   type AdminUserRecord,
@@ -12,6 +13,7 @@ import {
   type Lesson,
   type MindMapImage,
   type NotificationType,
+  type PdfAttachment,
   type Series,
   type SiteNotification,
   type SiteSettings,
@@ -323,10 +325,16 @@ const VALID_COVER_ACCENTS = new Set([
 let d1ParentIdEnsured = false;
 async function ensureD1SeriesParentIdColumn(): Promise<void> {
   if (d1ParentIdEnsured || !isD1Configured()) return;
-  try {
-    await queryCloudflareD1("ALTER TABLE series ADD COLUMN parent_id TEXT");
-  } catch {
-    // Column already exists — safe to ignore
+  for (const sql of [
+    "ALTER TABLE series ADD COLUMN parent_id TEXT",
+    "ALTER TABLE series ADD COLUMN mind_map_images TEXT DEFAULT '[]'",
+    "ALTER TABLE series ADD COLUMN pdf_attachments TEXT DEFAULT '[]'",
+  ]) {
+    try {
+      await queryCloudflareD1(sql);
+    } catch {
+      // Column already exists — safe to ignore
+    }
   }
   d1ParentIdEnsured = true;
 }
@@ -343,6 +351,8 @@ function mapSupabaseSeries(row: Record<string, unknown>): Series {
     status: row.status === "completed" ? "completed" : "ongoing",
     coverAccent: (VALID_COVER_ACCENTS.has(accent) ? accent : "emerald") as Series["coverAccent"],
     sortOrder: Number(row.sort_order ?? 0),
+    mindMapImages: normalizeMindMapImages(row.mind_map_images),
+    pdfAttachments: normalizePdfAttachments(row.pdf_attachments),
     createdAt: String(row.created_at ?? new Date().toISOString()),
   };
 }
@@ -377,6 +387,19 @@ async function ensureD1AdminApprovalColumn(): Promise<void> {
   d1AdminApprovalEnsured = true;
 }
 
+function parseStringArray(val: unknown): string[] {
+  if (Array.isArray(val)) return val.map((x) => String(x || "").trim()).filter(Boolean);
+  if (typeof val === "string" && val.trim()) {
+    try {
+      const parsed = JSON.parse(val);
+      if (Array.isArray(parsed)) return parsed.map((x) => String(x || "").trim()).filter(Boolean);
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
 function mapSupabaseLesson(row: Record<string, unknown>): Lesson {
   return {
     id: String(row.id),
@@ -394,6 +417,14 @@ function mapSupabaseLesson(row: Record<string, unknown>): Lesson {
     downloadsCount: Number(row.downloads_count ?? 0),
     isFeatured: Boolean(row.is_featured),
     mindMapImages: parseMindMapImages(row.mind_map_images),
+    pdfArUrl: row.pdf_ar_url ? String(row.pdf_ar_url) : null,
+    pdfEnUrl: row.pdf_en_url ? String(row.pdf_en_url) : null,
+    summaryAr: row.summary_ar ? String(row.summary_ar) : null,
+    themesAr: parseStringArray(row.themes_ar),
+    takeawaysAr: parseStringArray(row.takeaways_ar),
+    summaryEn: row.summary_en ? String(row.summary_en) : null,
+    themesEn: parseStringArray(row.themes_en),
+    takeawaysEn: parseStringArray(row.takeaways_en),
     addedById: row.added_by_id ? String(row.added_by_id) : null,
     addedByName: row.added_by_name ? String(row.added_by_name) : null,
     addedByEmail: row.added_by_email ? String(row.added_by_email) : null,
@@ -554,6 +585,8 @@ export async function createSeries(input: {
   status?: Series["status"];
   coverAccent?: Series["coverAccent"];
   sortOrder?: number;
+  mindMapImages?: (string | MindMapImage)[];
+  pdfAttachments?: (string | PdfAttachment)[];
 }): Promise<Series> {
   const id = `ser-${crypto.randomBytes(5).toString("hex")}`;
   const slug = `${createSlug(input.title)}-${id.slice(-4)}`;
@@ -568,14 +601,16 @@ export async function createSeries(input: {
     status: input.status === "completed" ? "completed" : "ongoing",
     coverAccent: input.coverAccent || "emerald",
     sortOrder: Number.isFinite(input.sortOrder) ? Number(input.sortOrder) : 0,
+    mindMapImages: normalizeMindMapImages(input.mindMapImages),
+    pdfAttachments: normalizePdfAttachments(input.pdfAttachments),
     createdAt: new Date().toISOString(),
   };
 
   if (isD1Configured()) {
     await ensureD1SeriesParentIdColumn();
     await queryCloudflareD1(
-      `INSERT INTO series (id, title, slug, parent_id, category, description, status, cover_accent, sort_order, created_at)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)`,
+      `INSERT INTO series (id, title, slug, parent_id, category, description, status, cover_accent, sort_order, mind_map_images, pdf_attachments, created_at)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)`,
       [
         item.id,
         item.title,
@@ -586,6 +621,8 @@ export async function createSeries(input: {
         item.status,
         item.coverAccent,
         item.sortOrder,
+        JSON.stringify(item.mindMapImages || []),
+        JSON.stringify(item.pdfAttachments || []),
         item.createdAt,
       ]
     );
@@ -629,7 +666,7 @@ export async function createSeries(input: {
 
 export async function updateSeries(
   id: string,
-  input: Partial<Pick<Series, "title" | "parentId" | "category" | "description" | "status" | "coverAccent" | "sortOrder">>
+  input: Partial<Pick<Series, "title" | "parentId" | "category" | "description" | "status" | "coverAccent" | "sortOrder" | "mindMapImages" | "pdfAttachments">>
 ): Promise<Series | null> {
   const normalizedParentId =
     input.parentId !== undefined

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getAdminSession, hasAdminPermission } from "@/lib/auth";
 import { createSeries, getAllData } from "@/lib/store";
+import { normalizeMindMapImages, normalizePdfAttachments } from "@/lib/types";
 
 export async function GET() {
   const data = await getAllData();
@@ -28,6 +29,8 @@ export async function POST(request: Request) {
       status: body.status === "completed" ? "completed" : "ongoing",
       coverAccent: body.coverAccent || "emerald",
       sortOrder: Number(body.sortOrder || 0),
+      mindMapImages: normalizeMindMapImages(body.mindMapImages),
+      pdfAttachments: normalizePdfAttachments(body.pdfAttachments),
     });
     return NextResponse.json(created, { status: 201 });
   } catch (err) {

@@ -273,6 +273,8 @@ function mapSeries(row) {
     status: row.status === "completed" ? "completed" : "ongoing",
     coverAccent: VALID_ACCENTS.includes(accent) ? accent : "emerald",
     sortOrder: Number(row.sort_order ?? 0),
+    mindMapImages: parseMindMapImages(row.mind_map_images),
+    pdfAttachments: parseMindMapImages(row.pdf_attachments),
     createdAt: String(row.created_at ?? new Date().toISOString()),
   };
 }
@@ -329,6 +331,19 @@ async function ensureD1LessonAuditColumns(env) {
   d1LessonAuditEnsured = true;
 }
 
+function parseStringList(val) {
+  if (Array.isArray(val)) return val.map((x) => String(x || "").trim()).filter(Boolean);
+  if (typeof val === "string" && val.trim()) {
+    try {
+      const parsed = JSON.parse(val);
+      if (Array.isArray(parsed)) return parsed.map((x) => String(x || "").trim()).filter(Boolean);
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
 function mapLesson(row) {
   return {
     id: String(row.id),
@@ -346,6 +361,14 @@ function mapLesson(row) {
     downloadsCount: Number(row.downloads_count ?? 0),
     isFeatured: Boolean(row.is_featured),
     mindMapImages: parseMindMapImages(row.mind_map_images),
+    pdfArUrl: row.pdf_ar_url ? String(row.pdf_ar_url) : null,
+    pdfEnUrl: row.pdf_en_url ? String(row.pdf_en_url) : null,
+    summaryAr: row.summary_ar ? String(row.summary_ar) : null,
+    themesAr: parseStringList(row.themes_ar),
+    takeawaysAr: parseStringList(row.takeaways_ar),
+    summaryEn: row.summary_en ? String(row.summary_en) : null,
+    themesEn: parseStringList(row.themes_en),
+    takeawaysEn: parseStringList(row.takeaways_en),
     addedById: row.added_by_id ? String(row.added_by_id) : null,
     addedByName: row.added_by_name ? String(row.added_by_name) : null,
     addedByEmail: row.added_by_email ? String(row.added_by_email) : null,
@@ -906,13 +929,22 @@ async function handleApi(request, env, url) {
         status: body.status === "completed" ? "completed" : "ongoing",
         coverAccent: body.coverAccent || "emerald",
         sortOrder: Number(body.sortOrder || 0),
+        mindMapImages: parseMindMapImages(body.mindMapImages),
+        pdfAttachments: parseMindMapImages(body.pdfAttachments),
         createdAt: new Date().toISOString(),
       };
+      for (const col of ["mind_map_images", "pdf_attachments"]) {
+        try {
+          await env.DB.prepare(`ALTER TABLE series ADD COLUMN ${col} TEXT DEFAULT '[]'`).run();
+        } catch {
+          // Already exists
+        }
+      }
       await env.DB.prepare(
-        `INSERT INTO series (id, title, slug, parent_id, category, description, status, cover_accent, sort_order, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)`
+        `INSERT INTO series (id, title, slug, parent_id, category, description, status, cover_accent, sort_order, mind_map_images, pdf_attachments, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)`
       )
-        .bind(item.id, item.title, item.slug, item.parentId, item.category, item.description, item.status, item.coverAccent, item.sortOrder, item.createdAt)
+        .bind(item.id, item.title, item.slug, item.parentId, item.category, item.description, item.status, item.coverAccent, item.sortOrder, JSON.stringify(item.mindMapImages || []), JSON.stringify(item.pdfAttachments || []), item.createdAt)
         .run();
       return jsonResponse(item, 201);
     }
@@ -952,11 +984,26 @@ async function handleApi(request, env, url) {
         status: body.status !== undefined ? body.status : cur.status,
         coverAccent: body.coverAccent !== undefined ? body.coverAccent : cur.coverAccent,
         sortOrder: body.sortOrder !== undefined ? Number(body.sortOrder) : cur.sortOrder,
+        mindMapImages:
+          body.mindMapImages !== undefined
+            ? parseMindMapImages(body.mindMapImages)
+            : cur.mindMapImages || [],
+        pdfAttachments:
+          body.pdfAttachments !== undefined
+            ? parseMindMapImages(body.pdfAttachments)
+            : cur.pdfAttachments || [],
       };
+      for (const col of ["mind_map_images", "pdf_attachments"]) {
+        try {
+          await env.DB.prepare(`ALTER TABLE series ADD COLUMN ${col} TEXT DEFAULT '[]'`).run();
+        } catch {
+          // Already exists
+        }
+      }
       await env.DB.prepare(
-        `UPDATE series SET title = ?1, parent_id = ?2, category = ?3, description = ?4, status = ?5, cover_accent = ?6, sort_order = ?7 WHERE id = ?8`
+        `UPDATE series SET title = ?1, parent_id = ?2, category = ?3, description = ?4, status = ?5, cover_accent = ?6, sort_order = ?7, mind_map_images = ?8, pdf_attachments = ?9 WHERE id = ?10`
       )
-        .bind(updated.title, updated.parentId, updated.category, updated.description, updated.status, updated.coverAccent, updated.sortOrder, id)
+        .bind(updated.title, updated.parentId, updated.category, updated.description, updated.status, updated.coverAccent, updated.sortOrder, JSON.stringify(updated.mindMapImages || []), JSON.stringify(updated.pdfAttachments || []), id)
         .run();
       return jsonResponse(updated);
     }

@@ -9,12 +9,16 @@ import {
   CheckCircle2,
   Clock,
   Download,
+  ExternalLink,
+  FileText,
   Headphones,
   Image as ImageIcon,
+  ListChecks,
   Pause,
   Play,
   RotateCcw,
   RotateCw,
+  Sparkles,
   X,
   ZoomIn,
   ChevronRight,
@@ -51,6 +55,19 @@ export function LessonDetailClient({
     toggleLessonCompleted,
   } = useAudioPlayer();
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+  const [summaryLang, setSummaryLang] = useState<"ar" | "en">("ar");
+  const hasRichSummary = Boolean(
+    lesson.summaryAr ||
+      (lesson.themesAr && lesson.themesAr.length > 0) ||
+      (lesson.takeawaysAr && lesson.takeawaysAr.length > 0) ||
+      lesson.pdfArUrl ||
+      lesson.pdfEnUrl
+  );
+  const hasEnglishSummary = Boolean(
+    lesson.summaryEn ||
+      (lesson.themesEn && lesson.themesEn.length > 0) ||
+      (lesson.takeawaysEn && lesson.takeawaysEn.length > 0)
+  );
   const mindMaps = useMemo(
     () => normalizeMindMapImages(lesson.mindMapImages),
     [lesson.mindMapImages]
@@ -331,8 +348,8 @@ export function LessonDetailClient({
           </div>
         </div>
 
-        {/* Lesson Description, Notes & Mind Maps */}
-        {(lesson.description || lesson.notes || mindMaps.length > 0) && (
+        {/* Lesson Description, Rich Summary/PDFs, Notes & Mind Maps */}
+        {(lesson.description || hasRichSummary || lesson.notes || mindMaps.length > 0) && (
           <div className="p-6 sm:p-9 space-y-7">
             {lesson.description && (
               <div>
@@ -343,6 +360,207 @@ export function LessonDetailClient({
                   {lesson.description}
                 </p>
               </div>
+            )}
+
+            {/* Rich Bilingual Summary, Themes, Takeaways & PDF Downloads */}
+            {hasRichSummary && (
+              <section className="rounded-3xl bg-gradient-to-br from-[#FAF3F6] via-white to-[#F6FAF7] border border-[#EAD5E1] p-5 sm:p-7 space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#EAD5E1]">
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-10 h-10 rounded-2xl bg-[#FAF3F6] border border-[#EBC6DD] text-[#8E3A7A] flex items-center justify-center shrink-0">
+                      <Sparkles className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h2 className="font-serif-arabic text-xl sm:text-2xl font-bold text-[#2B1626]">
+                        {summaryLang === "en"
+                          ? "Lesson Summary, Topics & PDFs"
+                          : "ملخص الدرس ومحاوره وملفات القراءة"}
+                      </h2>
+                      <p className="text-xs text-[#6E4E65]">
+                        {summaryLang === "en"
+                          ? "Structured summary, key themes, practical takeaways, and downloadable transcripts"
+                          : "ملخص فصيح شامل، المحاور الرئيسية، الدروس المستفادة، وملفات التفريغ (PDF)"}
+                      </p>
+                    </div>
+                  </div>
+
+                  {hasEnglishSummary && (
+                    <div className="inline-flex items-center p-1 rounded-xl bg-[#FAF3F6] border border-[#EBC6DD]">
+                      <button
+                        type="button"
+                        onClick={() => setSummaryLang("ar")}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                          summaryLang === "ar"
+                            ? "bg-[#8E3A7A] text-white"
+                            : "text-[#6E4E65] hover:text-[#8E3A7A]"
+                        }`}
+                      >
+                        العربية
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSummaryLang("en")}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                          summaryLang === "en"
+                            ? "bg-[#8E3A7A] text-white"
+                            : "text-[#6E4E65] hover:text-[#8E3A7A]"
+                        }`}
+                      >
+                        English
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {/* Downloadable Bilingual PDFs */}
+                {(lesson.pdfArUrl || lesson.pdfEnUrl) && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {lesson.pdfArUrl && (
+                      <div className="rounded-2xl border border-[#EBC6DD] bg-white p-4 flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <span className="w-10 h-10 rounded-xl bg-[#FAF3F6] text-[#8E3A7A] flex items-center justify-center shrink-0">
+                            <FileText className="w-5 h-5" />
+                          </span>
+                          <div className="min-w-0">
+                            <div className="font-bold text-sm text-[#2B1626]">
+                              ملف الدرس بالعربية الفصحى (PDF)
+                            </div>
+                            <div className="text-[11px] text-[#6E4E65]">
+                              تفريغ فصيح كامل + ملخص + المحاور والفوائد
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <a
+                            href={lesson.pdfArUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="p-2 rounded-xl bg-[#FAF3F6] hover:bg-[#F3E2EC] text-[#8E3A7A]"
+                            title="قراءة"
+                          >
+                            <ExternalLink className="w-4 h-4" />
+                          </a>
+                          <a
+                            href={lesson.pdfArUrl}
+                            download
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-[#8E3A7A] hover:bg-[#752D64] text-white text-xs font-semibold"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            <span>تحميل</span>
+                          </a>
+                        </div>
+                      </div>
+                    )}
+
+                    {lesson.pdfEnUrl && (
+                      <div className="rounded-2xl border border-[#C8DFCF] bg-white p-4 flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <span className="w-10 h-10 rounded-xl bg-[#EBF4EE] text-[#2E5741] flex items-center justify-center shrink-0">
+                            <FileText className="w-5 h-5" />
+                          </span>
+                          <div className="min-w-0">
+                            <div className="font-bold text-sm text-[#2B1626]">
+                              English Transcript & Summary (PDF)
+                            </div>
+                            <div className="text-[11px] text-[#5C3D55]">
+                              Full English translation + themes & takeaways
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <a
+                            href={lesson.pdfEnUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="p-2 rounded-xl bg-[#EBF4EE] hover:bg-[#DCECE2] text-[#2E5741]"
+                            title="Read"
+                          >
+                            <ExternalLink className="w-4 h-4" />
+                          </a>
+                          <a
+                            href={lesson.pdfEnUrl}
+                            download
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-[#2E5741] hover:bg-[#234432] text-white text-xs font-semibold"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            <span>PDF</span>
+                          </a>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Summary, Themes & Takeaways Body */}
+                <div
+                  dir={summaryLang === "en" ? "ltr" : "rtl"}
+                  className={`space-y-4 ${summaryLang === "en" ? "text-left" : "text-right"}`}
+                >
+                  {(summaryLang === "en" ? lesson.summaryEn : lesson.summaryAr) && (
+                    <div className="rounded-2xl bg-white border border-[#EAD5E1] p-4 sm:p-5">
+                      <h3 className="font-serif-arabic text-base sm:text-lg font-bold text-[#8E3A7A] mb-2">
+                        {summaryLang === "en" ? "Lesson Summary" : "ملخص الدرس"}
+                      </h3>
+                      <p className="text-sm sm:text-base text-[#2B1626] leading-loose whitespace-pre-line">
+                        {summaryLang === "en" ? lesson.summaryEn : lesson.summaryAr}
+                      </p>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {((summaryLang === "en" ? lesson.themesEn : lesson.themesAr) || []).length > 0 && (
+                      <div className="rounded-2xl bg-white border border-[#EAD5E1] p-4 sm:p-5">
+                        <h3 className="font-serif-arabic text-base sm:text-lg font-bold text-[#8E3A7A] mb-3 flex items-center gap-2">
+                          <ListChecks className="w-4 h-4 text-[#B8559B]" />
+                          <span>
+                            {summaryLang === "en"
+                              ? "Key Topics Discussed"
+                              : "المحاور التي يناقشها الدرس"}
+                          </span>
+                        </h3>
+                        <ul className="space-y-2 text-sm text-[#2B1626] leading-relaxed">
+                          {((summaryLang === "en" ? lesson.themesEn : lesson.themesAr) || []).map(
+                            (theme, idx) => (
+                              <li key={idx} className="flex items-start gap-2">
+                                <span className="w-5 h-5 rounded-full bg-[#FAF3F6] text-[#8E3A7A] text-[11px] font-bold flex items-center justify-center shrink-0 mt-0.5">
+                                  {idx + 1}
+                                </span>
+                                <span>{theme}</span>
+                              </li>
+                            )
+                          )}
+                        </ul>
+                      </div>
+                    )}
+
+                    {((summaryLang === "en" ? lesson.takeawaysEn : lesson.takeawaysAr) || []).length >
+                      0 && (
+                      <div className="rounded-2xl bg-[#F7FBF8] border border-[#C8DFCF] p-4 sm:p-5">
+                        <h3 className="font-serif-arabic text-base sm:text-lg font-bold text-[#2E5741] mb-3 flex items-center gap-2">
+                          <CheckCircle2 className="w-4 h-4 text-[#3D6B52]" />
+                          <span>
+                            {summaryLang === "en" ? "Key Takeaways" : "الدروس المستفادة"}
+                          </span>
+                        </h3>
+                        <ul className="space-y-2 text-sm text-[#2B1626] leading-relaxed">
+                          {((summaryLang === "en" ? lesson.takeawaysEn : lesson.takeawaysAr) || []).map(
+                            (item, idx) => (
+                              <li key={idx} className="flex items-start gap-2">
+                                <span className="w-2 h-2 rounded-full bg-[#3D6B52] shrink-0 mt-2" />
+                                <span>{item}</span>
+                              </li>
+                            )
+                          )}
+                        </ul>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </section>
             )}
 
             {lesson.notes && (

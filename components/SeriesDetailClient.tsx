@@ -9,11 +9,22 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Download,
+  ExternalLink,
+  FileText,
   FolderOpen,
+  Image as ImageIcon,
   Layers,
   Play,
+  X,
+  ZoomIn,
 } from "lucide-react";
-import type { Lesson, Series } from "@/lib/types";
+import {
+  normalizeMindMapImages,
+  normalizePdfAttachments,
+  type Lesson,
+  type Series,
+} from "@/lib/types";
 import { useAudioPlayer } from "./AudioPlayerContext";
 import { LessonRow } from "./LessonRow";
 import { ShareMenu } from "./ShareMenu";
@@ -41,7 +52,38 @@ export function SeriesDetailClient({
 }) {
   const { playLesson, progressMap } = useAudioPlayer();
   const [lessonsPage, setLessonsPage] = useState(1);
+  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
   const LESSONS_PER_PAGE = 5;
+
+  const seriesMindMaps = useMemo(
+    () => normalizeMindMapImages(series.mindMapImages),
+    [series.mindMapImages]
+  );
+  const seriesPdfs = useMemo(
+    () => normalizePdfAttachments(series.pdfAttachments),
+    [series.pdfAttachments]
+  );
+
+  useEffect(() => {
+    if (lightboxIndex === null) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setLightboxIndex(null);
+      if (e.key === "ArrowLeft" && seriesMindMaps.length > 1) {
+        setLightboxIndex((prev) => (prev === null ? null : (prev + 1) % seriesMindMaps.length));
+      }
+      if (e.key === "ArrowRight" && seriesMindMaps.length > 1) {
+        setLightboxIndex((prev) =>
+          prev === null ? null : (prev - 1 + seriesMindMaps.length) % seriesMindMaps.length
+        );
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.body.style.overflow = "";
+    };
+  }, [lightboxIndex, seriesMindMaps.length]);
 
   const getCompletedCountForSeries = (targetSeriesId: string, fallbackLessons: Lesson[]) => {
     if (allSeries.length > 0 && allLessons.length > 0) {
@@ -317,8 +359,225 @@ export function SeriesDetailClient({
         </section>
       )}
 
+      {/* Series Mind Maps Section (only shown if series has mind map images) */}
+      {seriesMindMaps.length > 0 && (
+        <section className="max-w-5xl mx-auto px-4 mt-12">
+          <div className="flex items-center justify-between gap-4 mb-6 pb-3 border-b border-[#EAD5E1]">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-[#EBF4EE] border border-[#D4E6DA] text-[#2E5741] flex items-center justify-center">
+                <ImageIcon className="w-4 h-4" />
+              </div>
+              <div>
+                <h2 className="font-serif-arabic text-xl sm:text-2xl font-bold text-[#2B1626]">
+                  الخرائط التدبرية
+                </h2>
+                <p className="text-xs text-[#6E4E65]">
+                  اضغط على أي خريطة لتكبيرها واستعراضها بوضوح أو تحميلها
+                </p>
+              </div>
+            </div>
+            <span className="text-xs font-semibold text-[#2E5741] bg-[#EBF4EE] px-3 py-1 rounded-full border border-[#D4E6DA]">
+              {seriesMindMaps.length} {seriesMindMaps.length === 1 ? "خريطة" : "خرائط"}
+            </span>
+          </div>
+
+          <div
+            className={`grid gap-4 ${
+              seriesMindMaps.length === 1
+                ? "grid-cols-1 max-w-2xl"
+                : seriesMindMaps.length === 2
+                  ? "grid-cols-1 sm:grid-cols-2"
+                  : "grid-cols-1 sm:grid-cols-2 lg:grid-cols-3"
+            }`}
+          >
+            {seriesMindMaps.map((item, idx) => (
+              <div
+                key={`${item.url}-${idx}`}
+                className="group rounded-2xl border border-[#EAD5E1] bg-white overflow-hidden shadow-2xs hover:shadow-md hover:border-[#8E3A7A]/50 transition-all flex flex-col"
+              >
+                <button
+                  type="button"
+                  onClick={() => setLightboxIndex(idx)}
+                  className="relative w-full aspect-[4/3] bg-[#FAF3F6] overflow-hidden cursor-zoom-in"
+                >
+                  <img
+                    src={item.url}
+                    alt={item.title || `خريطة تدبرية ${idx + 1} — ${series.title}`}
+                    loading="lazy"
+                    className="w-full h-full object-contain p-2 transition-transform duration-300 group-hover:scale-[1.03]"
+                  />
+                  <span className="absolute bottom-2.5 left-2.5 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#2B1626]/75 text-white text-[11px] font-semibold backdrop-blur-xs opacity-90 group-hover:opacity-100">
+                    <ZoomIn className="w-3.5 h-3.5" />
+                    <span>تكبير</span>
+                  </span>
+                </button>
+                <div className="px-3.5 py-2.5 border-t border-[#FAF3F6] flex items-center justify-between gap-2 text-xs">
+                  <span className="font-semibold text-[#2B1626] truncate">
+                    {item.title || `خريطة تدبرية ${idx + 1}`}
+                  </span>
+                  <a
+                    href={item.url}
+                    download
+                    target="_blank"
+                    rel="noreferrer"
+                    className="shrink-0 inline-flex items-center gap-1 text-[#8E3A7A] hover:underline font-semibold"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>تحميل</span>
+                  </a>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Series PDF Attachments Section (only shown if series has PDFs) */}
+      {seriesPdfs.length > 0 && (
+        <section className="max-w-5xl mx-auto px-4 mt-12">
+          <div className="flex items-center justify-between gap-4 mb-5 pb-3 border-b border-[#EAD5E1]">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-[#FAF3F6] border border-[#EBC6DD] text-[#8E3A7A] flex items-center justify-center">
+                <FileText className="w-4 h-4" />
+              </div>
+              <div>
+                <h2 className="font-serif-arabic text-xl sm:text-2xl font-bold text-[#2B1626]">
+                  الملفات والمرفقات (PDF)
+                </h2>
+                <p className="text-xs text-[#6E4E65]">
+                  ملفات القراءة والتدبر المرفقة مع هذه القائمة
+                </p>
+              </div>
+            </div>
+            <span className="text-xs font-semibold text-[#8E3A7A] bg-[#FAF3F6] px-3 py-1 rounded-full border border-[#EBC6DD]">
+              {seriesPdfs.length} {seriesPdfs.length === 1 ? "ملف" : "ملفات"}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            {seriesPdfs.map((pdf, idx) => (
+              <div
+                key={`${pdf.url}-${idx}`}
+                className="rounded-2xl border border-[#EAD5E1] bg-white p-4 flex items-center justify-between gap-3 hover:border-[#8E3A7A]/50 hover:shadow-xs transition-all"
+              >
+                <div className="min-w-0 flex items-center gap-3">
+                  <span className="w-10 h-10 rounded-xl bg-red-50 border border-red-100 text-red-700 flex items-center justify-center shrink-0">
+                    <FileText className="w-5 h-5" />
+                  </span>
+                  <div className="min-w-0">
+                    <p className="font-serif-arabic font-bold text-sm sm:text-base text-[#2B1626] truncate">
+                      {pdf.title || `ملف مرفق ${idx + 1}`}
+                    </p>
+                    <span className="text-[11px] text-[#6E4E65]">ملف PDF قابل للقراءة والتحميل</span>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <a
+                    href={pdf.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#FAF3F6] hover:bg-[#F3E2EC] border border-[#EBC6DD] text-xs font-semibold text-[#8E3A7A]"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>قراءة</span>
+                  </a>
+                  <a
+                    href={pdf.url}
+                    download
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#8E3A7A] hover:bg-[#752D64] text-white text-xs font-semibold"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>تحميل</span>
+                  </a>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Full-Screen Mind Map Lightbox */}
+      {lightboxIndex !== null && seriesMindMaps[lightboxIndex] && (
+        <div
+          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-xs flex flex-col items-center justify-center p-4"
+          onClick={() => setLightboxIndex(null)}
+        >
+          <div
+            className="w-full max-w-5xl flex items-center justify-between gap-3 mb-3 text-white"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="min-w-0">
+              <div className="text-sm font-bold truncate">
+                {seriesMindMaps[lightboxIndex].title || `خريطة تدبرية ${lightboxIndex + 1}`}
+              </div>
+              {seriesMindMaps.length > 1 && (
+                <div className="text-xs text-white/75">
+                  {lightboxIndex + 1} من {seriesMindMaps.length}
+                </div>
+              )}
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <a
+                href={seriesMindMaps[lightboxIndex].url}
+                download
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-semibold"
+              >
+                <Download className="w-4 h-4" />
+                <span>تحميل الصورة</span>
+              </a>
+              <button
+                type="button"
+                onClick={() => setLightboxIndex(null)}
+                aria-label="إغلاق"
+                className="p-2 rounded-xl bg-white/15 hover:bg-white/25 text-white cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+          </div>
+
+          <div
+            className="relative w-full max-w-5xl flex-1 flex items-center justify-center min-h-0"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {seriesMindMaps.length > 1 && (
+              <button
+                type="button"
+                onClick={() =>
+                  setLightboxIndex((lightboxIndex - 1 + seriesMindMaps.length) % seriesMindMaps.length)
+                }
+                aria-label="الخريطة السابقة"
+                className="absolute right-2 z-10 p-3 rounded-full bg-white/20 hover:bg-white/35 text-white cursor-pointer"
+              >
+                <ChevronRight className="w-6 h-6" />
+              </button>
+            )}
+            <img
+              src={seriesMindMaps[lightboxIndex].url}
+              alt={seriesMindMaps[lightboxIndex].title || `خريطة تدبرية ${lightboxIndex + 1}`}
+              className="max-h-[82vh] max-w-full rounded-2xl bg-white object-contain shadow-2xl"
+            />
+            {seriesMindMaps.length > 1 && (
+              <button
+                type="button"
+                onClick={() => setLightboxIndex((lightboxIndex + 1) % seriesMindMaps.length)}
+                aria-label="الخريطة التالية"
+                className="absolute left-2 z-10 p-3 rounded-full bg-white/20 hover:bg-white/35 text-white cursor-pointer"
+              >
+                <ChevronLeft className="w-6 h-6" />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Direct Series Lessons List Section */}
-      {(lessons.length > 0 || childSeries.length === 0) && (
+      {(lessons.length > 0 ||
+        (childSeries.length === 0 && seriesMindMaps.length === 0 && seriesPdfs.length === 0)) && (
         <section id="series-lessons" className="max-w-5xl mx-auto px-4 mt-12 scroll-mt-36">
           <div className="flex items-center justify-between gap-4 mb-6 pb-3 border-b border-[#EAD5E1]">
             <div className="flex items-center gap-2.5">
