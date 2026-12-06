@@ -169,7 +169,7 @@ function buildPdfHtml({ lang, title, seriesTitle, summary, themes, takeaways, tr
 
   <div class="card">
     <h2>${isAr ? "ملخص الدرس" : "Lesson Summary"}</h2>
-    <p style="margin:0;">${escapeHtml(summary)}</p>
+    <p style="margin:0;text-align:justify;">${escapeHtml(summary)}</p>
   </div>
 
   <div class="card">
@@ -279,12 +279,42 @@ async function deleteGeminiFile(apiKey, fileName) {
 
 const AI_MODEL = "gemini-3.5-flash";
 
+async function fetchWithRetry(url, options, label) {
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const res = await fetch(url, options);
+      if (res.status === 429) {
+        const err = new Error("RATE_LIMIT_429");
+        err.isRateLimit = true;
+        throw err;
+      }
+      if (res.status === 503 || res.status === 500 || res.status === 502) {
+        if (attempt < 3) {
+          console.log(`  ${label} temporary HTTP ${res.status}, retrying in ${attempt * 20}s...`);
+          await new Promise((r) => setTimeout(r, attempt * 20000));
+          continue;
+        }
+      }
+      return res;
+    } catch (err) {
+      if (err?.isRateLimit) throw err;
+      if (attempt < 3) {
+        console.log(`  ${label} network error (${err?.message || err}), retrying in ${attempt * 15}s...`);
+        await new Promise((r) => setTimeout(r, attempt * 15000));
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw new Error(`${label} failed after 3 attempts`);
+}
+
 async function generateLessonContentWithGemini(apiKey, fileUri, lessonTitle, seriesTitle) {
   // PASS 1: Accurate audio-to-text transcription using full gemini-3.5-flash
   const transcribePrompt = `استمع بدقة وعناية إلى هذا الدرس الصوتي بالكامل للأستاذة فاطمة حجازي بعنوان: «${lessonTitle}»${seriesTitle ? ` (ضمن سلسلة: ${seriesTitle})` : ""}.
 قم بتفريغ محتوى الدرس بالكامل باللغة العربية بدقة عالية وأمانة علمية دون اختصار الأفكار أو تخطي الآيات القرآنية التي تذكرها المحاضرة.`;
 
-  const p1Res = await fetch(
+  const p1Res = await fetchWithRetry(
     `https://generativelanguage.googleapis.com/v1beta/models/${AI_MODEL}:generateContent?key=${encodeURIComponent(apiKey)}`,
     {
       method: "POST",
@@ -299,15 +329,11 @@ async function generateLessonContentWithGemini(apiKey, fileUri, lessonTitle, ser
             ],
           },
         ],
-        generationConfig: { temperature: 0.1 },
+        generationConfig: { temperature: 0.1, maxOutputTokens: 32768 },
       }),
-    }
+    },
+    "Pass 1"
   );
-  if (p1Res.status === 429) {
-    const err = new Error("RATE_LIMIT_429");
-    err.isRateLimit = true;
-    throw err;
-  }
   if (!p1Res.ok) {
     throw new Error(`Gemini Pass 1 failed (${p1Res.status}): ${await p1Res.text()}`);
   }
@@ -359,7 +385,7 @@ ${rawTranscript}
   };
 
   for (let attempt = 1; attempt <= 2; attempt++) {
-    const res = await fetch(
+    const res = await fetchWithRetry(
       `https://generativelanguage.googleapis.com/v1beta/models/${AI_MODEL}:generateContent?key=${encodeURIComponent(apiKey)}`,
       {
         method: "POST",
@@ -370,16 +396,13 @@ ${rawTranscript}
             responseMimeType: "application/json",
             responseSchema,
             temperature: 0.15,
+            maxOutputTokens: 65536,
           },
         }),
-      }
+      },
+      "Pass 2"
     );
 
-    if (res.status === 429) {
-      const err = new Error("RATE_LIMIT_429");
-      err.isRateLimit = true;
-      throw err;
-    }
     if (!res.ok) {
       throw new Error(`Gemini Pass 2 failed (${res.status}): ${await res.text()}`);
     }
@@ -456,7 +479,7 @@ async function main() {
   }
 
   await ensureD1AiColumns();
-  console.log(`Processing ${targets.length} lesson(s) with Gemini 3.5 Flash-Lite...`);
+  console.log(`Processing ${targets.length} lesson(s) with ${AI_MODEL} (2-pass Quran-safe pipeline)...`);
 
   let processed = 0;
   for (const lesson of targets) {
@@ -544,6 +567,8 @@ async function main() {
       processed += 1;
       console.log(`  DONE! AR PDF: ${pdfArUrl}`);
       console.log(`        EN PDF: ${pdfEnUrl}`);
+      // Polite pause to stay comfortably within Free Tier RPM limits
+      await new Promise((r) => setTimeout(r, 8000));
     } catch (err) {
       if (err?.isRateLimit) {
         console.log("Reached Gemini API daily/minute rate limit (429). Stopping cleanly — re-run tomorrow to resume!");
