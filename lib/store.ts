@@ -1735,6 +1735,84 @@ export async function createNotification(input: {
   });
 }
 
+export async function updateNotification(
+  id: string,
+  input: {
+    type: NotificationType;
+    title?: string;
+    message?: string;
+    meetingDate?: string;
+    meetingTime?: string;
+    zoomUrl?: string;
+    durationDays?: number;
+    saveDefaultDays?: boolean;
+  }
+): Promise<SiteNotification | null> {
+  const type: NotificationType = input.type === "faith_meeting" ? "faith_meeting" : "announcement";
+  const durationDays = Math.max(1, Math.min(365, Math.round(Number(input.durationDays || 7))));
+  const expiresAt = new Date(Date.now() + durationDays * 24 * 60 * 60 * 1000).toISOString();
+
+  const updatedFields = {
+    type,
+    title: String(input.title || "").trim(),
+    message: String(input.message || "").trim(),
+    meetingDate: type === "faith_meeting" ? String(input.meetingDate || "").trim() : "",
+    meetingTime: type === "faith_meeting" ? String(input.meetingTime || "").trim() : "",
+    zoomUrl: type === "faith_meeting" ? String(input.zoomUrl || "").trim() : "",
+    durationDays,
+    expiresAt,
+  };
+
+  if (isD1Configured()) {
+    await ensureD1NotificationsTable();
+    const existing = await queryCloudflareD1(
+      "SELECT created_at FROM notifications WHERE id = ?1",
+      [id]
+    );
+    if (existing.length === 0) return null;
+
+    await queryCloudflareD1(
+      `UPDATE notifications
+       SET type = ?1, title = ?2, message = ?3, meeting_date = ?4, meeting_time = ?5, zoom_url = ?6, duration_days = ?7, expires_at = ?8
+       WHERE id = ?9`,
+      [
+        updatedFields.type,
+        updatedFields.title,
+        updatedFields.message,
+        updatedFields.meetingDate,
+        updatedFields.meetingTime,
+        updatedFields.zoomUrl,
+        updatedFields.durationDays,
+        updatedFields.expiresAt,
+        id,
+      ]
+    );
+    return {
+      id,
+      ...updatedFields,
+      createdAt: String(existing[0].created_at ?? new Date().toISOString()),
+    };
+  }
+
+  return withLocalDbLock(async () => {
+    const db = await readLocalDb();
+    db.notifications = Array.isArray(db.notifications) ? db.notifications : [];
+    const idx = db.notifications.findIndex((n) => n.id === id);
+    if (idx === -1) return null;
+
+    const updatedItem: SiteNotification = {
+      ...db.notifications[idx],
+      ...updatedFields,
+    };
+    db.notifications[idx] = updatedItem;
+    if (input.saveDefaultDays) {
+      db.settings.notificationDefaultDays = durationDays;
+    }
+    await writeLocalDb(db);
+    return updatedItem;
+  });
+}
+
 export async function deleteNotification(id: string): Promise<boolean> {
   if (isD1Configured()) {
     await ensureD1NotificationsTable();

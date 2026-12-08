@@ -343,47 +343,32 @@ async function generateLessonContentWithGemini(apiKey, fileUri, lessonTitle, ser
     throw new Error("Pass 1 returned empty transcript");
   }
 
-  // PASS 2: Strict Quranic verse proofreader + Fusha editor + Bilingual structured JSON
-  const editPrompt = `أنت مدقق لغوي وشرعي صارم متخصص في تحرير دروس تفسير القرآن الكريم باللغة العربية الفصحى الراقية وترجمتها إلى الإنجليزية السليمة.
+  // PASS 2A: Strict Quranic verse proofreader + Arabic Fusha editor (separate call so long lessons never truncate!)
+  const arPrompt = `أنت مدقق لغوي وشرعي صارم متخصص في تحرير دروس تفسير القرآن الكريم باللغة العربية الفصحى الراقية.
 فيما يلي تفريغ أولي لدرس الأستاذة فاطمة حجازي بعنوان: «${lessonTitle}»${seriesTitle ? ` (ضمن سلسلة: ${seriesTitle})` : ""}.
 
 التعليمات الصارمة (يجب الالتزام بها بنسبة 100%):
 1. **ضبط الآيات القرآنية (أهم شرط):** راجع كل آية قرآنية حرفاً بحرف وفق المصحف الشريف برواية حفص عن عاصم. يُمنع منعاً باتاً أي خطأ إملائي أو تحريف في أي كلمة قرآنية، ويُمنع دمج آيتين مختلفتين داخل قوس واحد. ضع كل آية مضبوطة بين قوسين مزهرين ﴿...﴾ متبوعة باسم السورة ورقم الآية مثل [المائدة: 3] أو [البقرة: 281].
 2. **اللغة العربية الفصحى 100%:** حوّل جميع الكلمات والعبارات العامية (مثل: ليش، عشان، هلا، شو، ايش، بدك، بتقول، اللي، رح، في ناس...) واحذف التأتأة والتكرار الكلامي، وصُغ النص بعربية فصحى أدبية رصينة وسلسة تحافظ على روح الدرس ومعانيه كاملة.
 3. **الهيكلة:** قسّم التفريغ بعناوين فرعية واضحة تبدأ بـ ### وفقرات مترابطة.
-4. **الترجمة الإنجليزية:** ترجمة إنجليزية رصينة وموثوقة للدرس والملخص والمحاور والفوائد، مع ترجمة معاني الآيات القرآنية بأمانة ووقار.
 
 التفريغ الأولي للدرس:
 ---
 ${rawTranscript}
 ---`;
 
-  const responseSchema = {
+  const arSchema = {
     type: "OBJECT",
     properties: {
       summaryAr: { type: "STRING" },
       themesAr: { type: "ARRAY", items: { type: "STRING" } },
       takeawaysAr: { type: "ARRAY", items: { type: "STRING" } },
       transcriptAr: { type: "STRING" },
-      titleEn: { type: "STRING" },
-      summaryEn: { type: "STRING" },
-      themesEn: { type: "ARRAY", items: { type: "STRING" } },
-      takeawaysEn: { type: "ARRAY", items: { type: "STRING" } },
-      transcriptEn: { type: "STRING" },
     },
-    required: [
-      "summaryAr",
-      "themesAr",
-      "takeawaysAr",
-      "transcriptAr",
-      "titleEn",
-      "summaryEn",
-      "themesEn",
-      "takeawaysEn",
-      "transcriptEn",
-    ],
+    required: ["summaryAr", "themesAr", "takeawaysAr", "transcriptAr"],
   };
 
+  let arJson = null;
   for (let attempt = 1; attempt <= 2; attempt++) {
     const res = await fetchWithRetry(
       `https://generativelanguage.googleapis.com/v1beta/models/${AI_MODEL}:generateContent?key=${encodeURIComponent(apiKey)}`,
@@ -391,30 +376,92 @@ ${rawTranscript}
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          contents: [{ role: "user", parts: [{ text: editPrompt }] }],
+          contents: [{ role: "user", parts: [{ text: arPrompt }] }],
           generationConfig: {
             responseMimeType: "application/json",
-            responseSchema,
+            responseSchema: arSchema,
             temperature: 0.15,
             maxOutputTokens: 65536,
           },
         }),
       },
-      "Pass 2"
+      "Pass 2A (Arabic)"
     );
-
     if (!res.ok) {
-      throw new Error(`Gemini Pass 2 failed (${res.status}): ${await res.text()}`);
+      throw new Error(`Gemini Pass 2A failed (${res.status}): ${await res.text()}`);
     }
     const data = await res.json();
     const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text || "";
     try {
-      return JSON.parse(rawText);
+      arJson = JSON.parse(rawText);
+      break;
     } catch (parseErr) {
       if (attempt === 2) throw parseErr;
     }
   }
-  throw new Error("Failed to parse Gemini JSON output");
+
+  // PASS 2B: Faithful English translation from the proofread Arabic Fusha
+  const enPrompt = `You are a scholarly Islamic translator. Translate the following proofread Modern Standard Arabic Quranic reflection lesson by Ustadha Fatima Hijazi (Title: "${lessonTitle}"${seriesTitle ? `, Series: "${seriesTitle}"` : ""}) into eloquent, reverent, faithful English. Keep ### subheadings and clear paragraphs, and render Quranic verses accurately with Surah:Ayah references.
+
+Arabic Summary:
+${arJson.summaryAr}
+
+Arabic Themes:
+${(arJson.themesAr || []).map((t, i) => `${i + 1}. ${t}`).join("\n")}
+
+Arabic Takeaways:
+${(arJson.takeawaysAr || []).map((t, i) => `${i + 1}. ${t}`).join("\n")}
+
+Arabic Proofread Transcript:
+---
+${arJson.transcriptAr}
+---`;
+
+  const enSchema = {
+    type: "OBJECT",
+    properties: {
+      titleEn: { type: "STRING" },
+      summaryEn: { type: "STRING" },
+      themesEn: { type: "ARRAY", items: { type: "STRING" } },
+      takeawaysEn: { type: "ARRAY", items: { type: "STRING" } },
+      transcriptEn: { type: "STRING" },
+    },
+    required: ["titleEn", "summaryEn", "themesEn", "takeawaysEn", "transcriptEn"],
+  };
+
+  let enJson = null;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const res = await fetchWithRetry(
+      `https://generativelanguage.googleapis.com/v1beta/models/${AI_MODEL}:generateContent?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [{ role: "user", parts: [{ text: enPrompt }] }],
+          generationConfig: {
+            responseMimeType: "application/json",
+            responseSchema: enSchema,
+            temperature: 0.15,
+            maxOutputTokens: 65536,
+          },
+        }),
+      },
+      "Pass 2B (English)"
+    );
+    if (!res.ok) {
+      throw new Error(`Gemini Pass 2B failed (${res.status}): ${await res.text()}`);
+    }
+    const data = await res.json();
+    const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text || "";
+    try {
+      enJson = JSON.parse(rawText);
+      break;
+    } catch (parseErr) {
+      if (attempt === 2) throw parseErr;
+    }
+  }
+
+  return { ...arJson, ...enJson };
 }
 
 function sqlStr(val) {

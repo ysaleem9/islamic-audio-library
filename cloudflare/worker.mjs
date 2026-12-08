@@ -1326,6 +1326,66 @@ async function handleApi(request, env, url) {
   }
 
   const notifMatch = path.match(/^\/api\/notifications\/([^/]+)$/);
+  if (notifMatch && method === "PUT") {
+    const session = await getAdminSession(request, env);
+    if (!session) return jsonResponse({ error: "غير مصرح" }, 401);
+    const id = decodeURIComponent(notifMatch[1]);
+    const body = await request.json();
+    const type = body.type === "faith_meeting" ? "faith_meeting" : "announcement";
+
+    if (type === "announcement" && !String(body.message || "").trim()) {
+      return jsonResponse({ error: "يرجى كتابة نص الإعلان" }, 400);
+    }
+    if (type === "faith_meeting") {
+      if (!String(body.title || "").trim()) {
+        return jsonResponse({ error: "يرجى إدخال عنوان اللقاء الإيماني" }, 400);
+      }
+      if (!String(body.meetingDate || "").trim() || !String(body.meetingTime || "").trim()) {
+        return jsonResponse({ error: "يرجى تحديد تاريخ ووقت اللقاء" }, 400);
+      }
+    }
+
+    const existing = await env.DB.prepare("SELECT created_at FROM notifications WHERE id = ?1")
+      .bind(id)
+      .first();
+    if (!existing) return jsonResponse({ error: "الإشعار غير موجود" }, 404);
+
+    const durationDays = Math.max(1, Math.min(365, Math.round(Number(body.durationDays || 7))));
+    const expiresAt = new Date(Date.now() + durationDays * 24 * 60 * 60 * 1000).toISOString();
+    const item = {
+      id,
+      type,
+      title: String(body.title || "").trim(),
+      message: String(body.message || "").trim(),
+      meetingDate: type === "faith_meeting" ? String(body.meetingDate || "").trim() : "",
+      meetingTime: type === "faith_meeting" ? String(body.meetingTime || "").trim() : "",
+      zoomUrl: type === "faith_meeting" ? String(body.zoomUrl || "").trim() : "",
+      durationDays,
+      expiresAt,
+      createdAt: String(existing.created_at ?? new Date().toISOString()),
+    };
+
+    await env.DB.prepare(
+      `UPDATE notifications
+       SET type = ?1, title = ?2, message = ?3, meeting_date = ?4, meeting_time = ?5, zoom_url = ?6, duration_days = ?7, expires_at = ?8
+       WHERE id = ?9`
+    )
+      .bind(
+        item.type,
+        item.title,
+        item.message,
+        item.meetingDate,
+        item.meetingTime,
+        item.zoomUrl,
+        item.durationDays,
+        item.expiresAt,
+        id
+      )
+      .run();
+
+    return jsonResponse(item);
+  }
+
   if (notifMatch && method === "DELETE") {
     const session = await getAdminSession(request, env);
     if (!session) return jsonResponse({ error: "غير مصرح" }, 401);

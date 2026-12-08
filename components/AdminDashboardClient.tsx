@@ -195,6 +195,7 @@ export function AdminDashboardClient({
   const [notifications, setNotifications] = useState<SiteNotification[]>(
     initialData.notifications || []
   );
+  const [editingNotifId, setEditingNotifId] = useState<string | null>(null);
   const [notifType, setNotifType] = useState<NotificationType>("announcement");
   const [notifTitle, setNotifTitle] = useState("");
   const [notifMessage, setNotifMessage] = useState("");
@@ -741,43 +742,74 @@ export function AdminDashboardClient({
   };
 
   // Notification handlers
+  const resetNotifForm = () => {
+    setEditingNotifId(null);
+    setNotifType("announcement");
+    setNotifTitle("");
+    setNotifMessage("");
+    setNotifMeetingDate(new Date().toISOString().slice(0, 10));
+    setNotifMeetingTime("20:00");
+    setNotifZoomUrl("");
+    setNotifDurationDays(String(data.settings.notificationDefaultDays || 7));
+    setNotifSaveDefaultDays(false);
+  };
+
+  const startEditNotification = (n: SiteNotification) => {
+    setEditingNotifId(n.id);
+    setNotifType(n.type);
+    setNotifTitle(n.title || "");
+    setNotifMessage(n.message || "");
+    setNotifMeetingDate(n.meetingDate || new Date().toISOString().slice(0, 10));
+    setNotifMeetingTime(n.meetingTime || "20:00");
+    setNotifZoomUrl(n.zoomUrl || "");
+    setNotifDurationDays(String(n.durationDays || 7));
+    setNotifSaveDefaultDays(false);
+    setNotice(null);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
   const handleSaveNotification = async (e: React.FormEvent) => {
     e.preventDefault();
     setSavingNotif(true);
     setNotice(null);
     try {
-      const res = await fetch("/api/notifications", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          type: notifType,
-          title: notifTitle,
-          message: notifMessage,
-          meetingDate: notifType === "faith_meeting" ? notifMeetingDate : "",
-          meetingTime: notifType === "faith_meeting" ? notifMeetingTime : "",
-          zoomUrl: notifType === "faith_meeting" ? notifZoomUrl : "",
-          durationDays: Math.max(1, Number(notifDurationDays || 7)),
-          saveDefaultDays: notifSaveDefaultDays,
-        }),
-      });
+      const isEditing = Boolean(editingNotifId);
+      const res = await fetch(
+        isEditing ? `/api/notifications/${editingNotifId}` : "/api/notifications",
+        {
+          method: isEditing ? "PUT" : "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            type: notifType,
+            title: notifTitle,
+            message: notifMessage,
+            meetingDate: notifType === "faith_meeting" ? notifMeetingDate : "",
+            meetingTime: notifType === "faith_meeting" ? notifMeetingTime : "",
+            zoomUrl: notifType === "faith_meeting" ? notifZoomUrl : "",
+            durationDays: Math.max(1, Number(notifDurationDays || 7)),
+            saveDefaultDays: notifSaveDefaultDays,
+          }),
+        }
+      );
       const result = await res.json();
       if (!res.ok) {
-        showNotice("error", result.error || "تعذر نشر الإشعار");
+        showNotice("error", result.error || (isEditing ? "تعذر تعديل الإشعار" : "تعذر نشر الإشعار"));
         return;
       }
-      setNotifTitle("");
-      setNotifMessage("");
-      setNotifZoomUrl("");
-      setNotifSaveDefaultDays(false);
+      resetNotifForm();
       await refreshData();
       showNotice(
         "success",
-        notifType === "faith_meeting"
-          ? "تم نشر إشعار اللقاء الإيماني بنجاح!"
-          : "تم نشر الإعلان لجميع زوار الموقع بنجاح!"
+        isEditing
+          ? notifType === "faith_meeting"
+            ? "تم حفظ تعديلات اللقاء الإيماني بنجاح!"
+            : "تم حفظ تعديلات الإعلان بنجاح!"
+          : notifType === "faith_meeting"
+            ? "تم نشر إشعار اللقاء الإيماني بنجاح!"
+            : "تم نشر الإعلان لجميع زوار الموقع بنجاح!"
       );
     } catch {
-      showNotice("error", "حدث خطأ أثناء نشر الإشعار");
+      showNotice("error", editingNotifId ? "حدث خطأ أثناء تعديل الإشعار" : "حدث خطأ أثناء نشر الإشعار");
     } finally {
       setSavingNotif(false);
     }
@@ -787,6 +819,9 @@ export function AdminDashboardClient({
     if (!window.confirm("هل تريد حذف هذا الإشعار نهائياً؟")) return;
     const res = await fetch(`/api/notifications/${id}`, { method: "DELETE" });
     if (res.ok) {
+      if (editingNotifId === id) {
+        resetNotifForm();
+      }
       await refreshData();
       showNotice("success", "تم حذف الإشعار");
     }
@@ -1935,18 +1970,31 @@ export function AdminDashboardClient({
               onSubmit={handleSaveNotification}
               className="lg:col-span-5 rounded-2xl border border-[#EBC6DD] bg-white p-6 space-y-4 h-fit"
             >
-              <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-xl bg-[#FAF3F6] border border-[#EBC6DD] text-[#8E3A7A] flex items-center justify-center">
-                  <Bell className="w-4 h-4" />
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-[#FAF3F6] border border-[#EBC6DD] text-[#8E3A7A] flex items-center justify-center shrink-0">
+                    {editingNotifId ? <Edit3 className="w-4 h-4" /> : <Bell className="w-4 h-4" />}
+                  </div>
+                  <div>
+                    <h2 className="font-serif-arabic text-xl font-bold text-[#8E3A7A]">
+                      {editingNotifId ? "تعديل الإعلان أو اللقاء الإيماني" : "إضافة إشعار أو لقاء إيماني"}
+                    </h2>
+                    <p className="text-[11px] text-[#6E4E65]">
+                      {editingNotifId
+                        ? "عدّل البيانات ثم اضغط حفظ التعديلات (سيتم تحديث مدة الظهور وفق الأيام المحددة)"
+                        : "يظهر لجميع زوار الموقع داخل أيقونة الإشعارات ويختفي تلقائياً بعد انتهاء المدة"}
+                    </p>
+                  </div>
                 </div>
-                <div>
-                  <h2 className="font-serif-arabic text-xl font-bold text-[#8E3A7A]">
-                    إضافة إشعار أو لقاء إيماني
-                  </h2>
-                  <p className="text-[11px] text-[#6E4E65]">
-                    يظهر لجميع زوار الموقع داخل أيقونة الإشعارات ويختفي تلقائياً بعد انتهاء المدة
-                  </p>
-                </div>
+                {editingNotifId && (
+                  <button
+                    type="button"
+                    onClick={resetNotifForm}
+                    className="text-xs px-2.5 py-1.5 rounded-lg border border-[#EBC6DD] text-[#6E4E65] hover:bg-[#FAF3F6] cursor-pointer shrink-0"
+                  >
+                    إلغاء التعديل
+                  </button>
+                )}
               </div>
 
               {/* Type Dropdown */}
@@ -2115,8 +2163,22 @@ export function AdminDashboardClient({
                 disabled={savingNotif}
                 className="w-full py-3 rounded-xl bg-[#8E3A7A] hover:bg-[#6F2B5F] text-white font-semibold flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer"
               >
-                {savingNotif ? <Loader2 className="w-4 h-4 animate-spin" /> : <Bell className="w-4 h-4" />}
-                <span>{notifType === "faith_meeting" ? "نشر اللقاء الإيماني" : "نشر الإعلان"}</span>
+                {savingNotif ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : editingNotifId ? (
+                  <Save className="w-4 h-4" />
+                ) : (
+                  <Bell className="w-4 h-4" />
+                )}
+                <span>
+                  {editingNotifId
+                    ? notifType === "faith_meeting"
+                      ? "حفظ تعديلات اللقاء الإيماني"
+                      : "حفظ تعديلات الإعلان"
+                    : notifType === "faith_meeting"
+                      ? "نشر اللقاء الإيماني"
+                      : "نشر الإعلان"}
+                </span>
               </button>
             </form>
 
@@ -2141,12 +2203,14 @@ export function AdminDashboardClient({
                     return (
                       <div
                         key={n.id}
-                        className={`rounded-xl border p-4 flex items-start justify-between gap-3 ${
-                          isActive
-                            ? isMeeting
-                              ? "border-[#C8DFCF] bg-[#F7FBF8]"
-                              : "border-[#EBC6DD] bg-white"
-                            : "border-gray-200 bg-gray-50/70 opacity-75"
+                        className={`rounded-xl border p-4 flex items-start justify-between gap-3 transition-all ${
+                          editingNotifId === n.id
+                            ? "ring-2 ring-[#8E3A7A]/30 border-[#8E3A7A] bg-[#FDF7FA]"
+                            : isActive
+                              ? isMeeting
+                                ? "border-[#C8DFCF] bg-[#F7FBF8]"
+                                : "border-[#EBC6DD] bg-white"
+                              : "border-gray-200 bg-gray-50/70 opacity-75"
                         }`}
                       >
                         <div className="min-w-0 flex-1 space-y-1.5">
@@ -2218,14 +2282,24 @@ export function AdminDashboardClient({
                           )}
                         </div>
 
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteNotification(n.id)}
-                          title="حذف الإشعار"
-                          className="p-2 rounded-lg text-red-600 hover:bg-red-50 cursor-pointer shrink-0"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => startEditNotification(n)}
+                            title="تعديل الإشعار"
+                            className="p-2 rounded-lg text-[#8E3A7A] hover:bg-[#FAF3F6] cursor-pointer"
+                          >
+                            <Edit3 className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteNotification(n.id)}
+                            title="حذف الإشعار"
+                            className="p-2 rounded-lg text-red-600 hover:bg-red-50 cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
                       </div>
                     );
                   })}
