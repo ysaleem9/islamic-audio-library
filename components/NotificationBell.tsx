@@ -3,7 +3,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Bell, Calendar, Clock, ExternalLink, Megaphone, Video, X } from "lucide-react";
 import type { SiteNotification } from "@/lib/types";
-import { formatArabicDate } from "@/lib/format";
+import { formatArabicDate, formatArabicDateWithWeekday } from "@/lib/format";
 import { ShareMenu } from "./ShareMenu";
 
 const SEEN_STORAGE_KEY = "fatima_seen_notifications_v1";
@@ -134,7 +134,7 @@ export function NotificationBell() {
                 const shareCustomText = isMeeting
                   ? [
                       `دعوة لحضور لقاء إيماني: ${shareTitle}`,
-                      item.meetingDate ? `التاريخ: ${formatArabicDate(item.meetingDate)}` : "",
+                      item.meetingDate ? `التاريخ: ${formatArabicDateWithWeekday(item.meetingDate)}` : "",
                       item.meetingTime ? `الوقت: ${formatArabicTime(item.meetingTime)}` : "",
                       item.message || "",
                       item.zoomUrl ? `\nرابط الانضمام عبر Zoom:\n${item.zoomUrl}` : "",
@@ -197,7 +197,7 @@ export function NotificationBell() {
                         {item.meetingDate && (
                           <span className="inline-flex items-center gap-1">
                             <Calendar className="w-3.5 h-3.5 text-[#3D6B52]" />
-                            {formatArabicDate(item.meetingDate)}
+                            {formatArabicDateWithWeekday(item.meetingDate)}
                           </span>
                         )}
                         {item.meetingTime && (

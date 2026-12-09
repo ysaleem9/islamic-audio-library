@@ -39,6 +39,28 @@ export function formatArabicDate(dateStr: string): string {
   }
 }
 
+const ARABIC_WEEKDAYS = [
+  "الأحد",
+  "الاثنين",
+  "الثلاثاء",
+  "الأربعاء",
+  "الخميس",
+  "الجمعة",
+  "السبت",
+];
+
+export function formatArabicDateWithWeekday(dateStr: string): string {
+  if (!dateStr) return "";
+  const isoMatch = dateStr.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  const date = isoMatch
+    ? new Date(Date.UTC(Number(isoMatch[1]), Number(isoMatch[2]) - 1, Number(isoMatch[3]), 12, 0, 0))
+    : new Date(dateStr);
+  if (Number.isNaN(date.getTime())) return dateStr;
+  const weekday = ARABIC_WEEKDAYS[date.getUTCDay()];
+  const formatted = formatArabicDate(dateStr);
+  return weekday ? `${weekday}، ${formatted}` : formatted;
+}
+
 export function formatHijriDate(dateStr: string): string {
   if (!dateStr) return "";
   const date = new Date(dateStr);
