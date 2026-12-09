@@ -129,17 +129,26 @@ export function NotificationBell() {
               notifications.map((item) => {
                 const isMeeting = item.type === "faith_meeting";
                 const shareTitle = item.title || (isMeeting ? "لقاء إيماني مباشر" : "إعلان من منصة الأستاذة فاطمة حجازي");
+                const platformPromoLine =
+                  "✨ تصفحوا جميع الدروس الصوتية والملخصات عبر المنصة الجديدة للأستاذة فاطمة حجازي «أنزله بعلمه»:";
                 const shareCustomText = isMeeting
                   ? [
                       `دعوة لحضور لقاء إيماني: ${shareTitle}`,
                       item.meetingDate ? `التاريخ: ${formatArabicDate(item.meetingDate)}` : "",
                       item.meetingTime ? `الوقت: ${formatArabicTime(item.meetingTime)}` : "",
                       item.message || "",
-                      "منصة الأستاذة فاطمة حجازي «أنزله بعلمه»",
+                      item.zoomUrl ? `\nرابط الانضمام عبر Zoom:\n${item.zoomUrl}` : "",
+                      `\n${platformPromoLine}`,
                     ]
                       .filter(Boolean)
                       .join("\n")
-                  : `${shareTitle}${item.message ? `\n${item.message}` : ""}\nمنصة الأستاذة فاطمة حجازي «أنزله بعلمه»`;
+                  : [
+                      shareTitle,
+                      item.message || "",
+                      `\n${platformPromoLine}`,
+                    ]
+                      .filter(Boolean)
+                      .join("\n");
 
                 return (
                   <div
@@ -224,9 +233,9 @@ export function NotificationBell() {
 
                       <ShareMenu
                         title={shareTitle}
-                        path={isMeeting && item.zoomUrl ? item.zoomUrl : "/"}
+                        path="https://www.fatimahijazi.com"
                         customText={shareCustomText}
-                        label={isMeeting ? "مشاركة رابط الاجتماع" : "مشاركة الإعلان"}
+                        label={isMeeting ? "مشاركة دعوة اللقاء" : "مشاركة الإعلان"}
                         variant="button"
                         inline
                       />
